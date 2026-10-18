@@ -19,9 +19,14 @@ persistance plaintext de candidate, baseline ou variante n’est permise.
 
 1. R05.2 est vert : elle classe un candidat sans toucher état canonique,
    manifeste ou fichiers.
-2. **R05.3b — installer binding + baseline** est intégrée et validée avant que
+2. **R05.3b.10a — barrière native de cycle de vie** est décidée par ADR 0024
+   et doit être implémentée, avec ses preuves RED→GREEN, avant tout code
+   d’installation ou de reprise R05.3b.10. Elle ordonne l’invalidation native
+   achevée avant toute purge/publication Vue lors d’un lock/logout/switch, et
+   l’activation native après un contexte canonique valide.
+3. **R05.3b — installer binding + baseline** est intégrée et validée avant que
    tout code d’import puisse être écrit ou activé.
-3. **R05.3c — import confirmé** dépend de R05.3b et reste désactivé sans ses
+4. **R05.3c — import confirmé** dépend de R05.3b et reste désactivé sans ses
    preuves de passage. R05.4 (rename/delete) et R05.5 (watcher/UX) dépendent
    ensuite de R05.3c, sans la contourner.
 
@@ -30,6 +35,42 @@ d’abord pour l’absence exacte, l’implémentation minimale la rend verte, p
 suite touchée est exécutée. Les fixtures sont synthétiques et les assertions de
 diagnostic vérifient l’absence de Markdown, chemin, clé et secret hors des
 frontières clientes.
+
+## R05.3b.10a — Prérequis : barrière native de cycle de vie
+
+### Portée strictement préalable
+
+Avant de poursuivre le code d’installation, introduire la seule barrière Rust
+fermée et non sérialisable d’ADR 0024 pour la partition
+`profil × compte si applicable × coffre × dossier lié`. Elle est l’unique
+autorité qui active ou invalide la possibilité native d’installer; elle n’est
+pas un handle/capability remis à Vue, une API filesystem/HTTP, ni une persistance
+de secrets. Le pont additionnel est seulement une commande directionnelle,
+bornée de transition : il ne transporte jamais clé de coffre, `note_id`,
+`binding_id`, token, chemin, Markdown ou ciphertext et ne rend aucun handle.
+
+Pour lock, logout et tout switch profil/compte/coffre/dossier, achever et
+linéariser d’abord l’invalidation Rust, puis purger/publicer l’état Vue. Pour
+un déverrouillage, n’activer Rust qu’après contexte canonique valide et ne
+publier la disponibilité de l’installation qu’après son succès. Le navigateur
+reste sans pont et sans no-op d’activation. La barrière ne crée aucune
+transaction filesystem/IndexedDB : `installing` reste non importable et la
+reprise demeure exclusivement celle de la même partition revalidée.
+
+### Preuves de passage RED→GREEN
+
+1. Lock/logout/switch invalident la partition native avant toute publication Vue
+   correspondante; sans activation, toute installation échoue fermée.
+2. Les checkpoints Rust linéarisent invalidation/activation avec les frontières
+   du mutex de dossier, de l’écriture atomique et de `ready`; une invalidation
+   pendant l’attente ou après l’écriture ne permet aucune étape suivante.
+3. Activation concurrente d’une autre partition et crash/reprise n’autorisent
+   aucun checkpoint croisé; seule la même partition revalidée reprend sans
+   dupliquer binding, baseline, mutation ou opération.
+4. Sous Windows et Linux, le pont/les diagnostics ne sérialisent ni handle ni
+   donnée interdite; le navigateur ne peut pas simuler un succès natif et les
+   logs, métriques et traces ne révèlent ni contenu, chemin, clé, token,
+   `note_id` ou `binding_id`.
 
 ## R05.3b — Installer l’association et la baseline
 
