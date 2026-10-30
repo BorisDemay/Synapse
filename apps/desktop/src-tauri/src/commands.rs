@@ -243,7 +243,9 @@ pub async fn ensure_local_vault_folder(
     vault_id: String,
     app: AppHandle,
     registry: State<'_, LocalFolderRegistry>,
+    fence: State<'_, LifecycleFence>,
 ) -> Result<String, String> {
+    fence.checkpoint().map_err(str::to_owned)?;
     let _guard = registry.writes.lock().await;
     let root = resolve_root(&app, &vault_id)?;
     let mirror = LocalFolderMirror::open_for_vault(root, &vault_id).await?;
@@ -258,7 +260,9 @@ pub async fn mirror_local_vault_folder(
     entries: Vec<FolderEntry>,
     app: AppHandle,
     registry: State<'_, LocalFolderRegistry>,
+    fence: State<'_, LifecycleFence>,
 ) -> Result<String, String> {
+    fence.checkpoint().map_err(str::to_owned)?;
     let _guard = registry.writes.lock().await;
     let root = resolve_root(&app, &vault_id)?;
     let mut mirror = LocalFolderMirror::open_for_vault(root, &vault_id).await?;
@@ -272,6 +276,7 @@ pub async fn choose_local_vault_folder(
     vault_id: Option<String>,
     app: AppHandle,
     registry: State<'_, LocalFolderRegistry>,
+    fence: State<'_, LifecycleFence>,
 ) -> Result<Option<String>, String> {
     if let Some(id) = &vault_id {
         synapse_core::VaultId::parse(id).map_err(|_| "invalid vault path")?;
@@ -289,7 +294,7 @@ pub async fn choose_local_vault_folder(
     let path = path.into_path().map_err(|_| "invalid vault path")?;
     let path = path.to_str().ok_or("invalid vault path")?.to_owned();
     if let Some(vault_id) = vault_id {
-        return bind_local_vault_folder(vault_id, path, app, registry)
+        return bind_local_vault_folder(vault_id, path, app, registry, fence)
             .await
             .map(Some);
     }
@@ -302,7 +307,9 @@ pub async fn bind_local_vault_folder(
     path: String,
     app: AppHandle,
     registry: State<'_, LocalFolderRegistry>,
+    fence: State<'_, LifecycleFence>,
 ) -> Result<String, String> {
+    fence.checkpoint().map_err(str::to_owned)?;
     let _guard = registry.writes.lock().await;
     synapse_core::VaultId::parse(&vault_id).map_err(|_| "invalid vault path")?;
     let root = PathBuf::from(path);
@@ -388,6 +395,30 @@ mod tests {
             "fixture-handle",
         ] {
             assert!(!error.contains(forbidden));
+        }
+    }
+
+    #[test]
+    fn replica_commands_checkpoint_before_their_first_effectful_seam() {
+        for (command, first_effect) in [
+            ("ensure_local_vault_folder", "resolve_root(&app, &vault_id)"),
+            ("mirror_local_vault_folder", "resolve_root(&app, &vault_id)"),
+            ("bind_local_vault_folder", "PathBuf::from(path)"),
+        ] {
+            let body = COMMANDS_SOURCE
+                .split(&format!("pub async fn {command}("))
+                .nth(1)
+                .and_then(|source| source.split("#[tauri::command]").next())
+                .expect("replica command exists");
+            let checkpoint = body
+                .find("fence.checkpoint()")
+                .expect("replica command checks native lifecycle authority");
+            let effect = body.find(first_effect).expect("first effect seam exists");
+
+            assert!(
+                checkpoint < effect,
+                "{command} must check native authority before {first_effect}"
+            );
         }
     }
 }
