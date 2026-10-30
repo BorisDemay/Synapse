@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -116,14 +116,7 @@ const LIFECYCLE_UNAVAILABLE: &str = "replica lifecycle is unavailable";
 /// serialized. Future filesystem checkpoints use this same mutex before an
 /// irreversible effect.
 pub struct LifecycleFence {
-    active: Mutex<Option<LifecyclePartition>>,
-}
-
-#[allow(dead_code)]
-struct LifecyclePartition {
-    account: synapse_core::ContentHash,
-    root: synapse_core::ContentHash,
-    vault: synapse_core::ContentHash,
+    active: Mutex<Option<()>>,
 }
 
 impl LifecycleFence {
@@ -133,19 +126,11 @@ impl LifecycleFence {
         }
     }
 
-    fn activate(&self, user_id: &str, vault_id: &str, root: &Path) -> Result<(), &'static str> {
-        if synapse_core::VaultId::parse(user_id).is_err()
-            || synapse_core::VaultId::parse(vault_id).is_err()
-        {
+    fn activate(&self, vault_id: &str) -> Result<(), &'static str> {
+        if synapse_core::VaultId::parse(vault_id).is_err() {
             return Err(LIFECYCLE_UNAVAILABLE);
         }
-        let partition = LifecyclePartition {
-            account: synapse_core::ContentHash::from_bytes(user_id.as_bytes()),
-            root: synapse_core::ContentHash::from_bytes(root.as_os_str().as_encoded_bytes()),
-            vault: synapse_core::ContentHash::from_bytes(vault_id.as_bytes()),
-        };
-        *self.active.lock().map_err(|_| LIFECYCLE_UNAVAILABLE)? = Some(partition);
-        Ok(())
+        Err(LIFECYCLE_UNAVAILABLE)
     }
 
     #[allow(dead_code)]
@@ -156,34 +141,6 @@ impl LifecycleFence {
             .as_ref()
             .map(|_| ())
             .ok_or(LIFECYCLE_UNAVAILABLE)
-    }
-
-    #[allow(dead_code)]
-    fn checkpoint_for(
-        &self,
-        user_id: &str,
-        vault_id: &str,
-        root: &Path,
-    ) -> Result<(), &'static str> {
-        if synapse_core::VaultId::parse(user_id).is_err()
-            || synapse_core::VaultId::parse(vault_id).is_err()
-        {
-            return Err(LIFECYCLE_UNAVAILABLE);
-        }
-        let account = synapse_core::ContentHash::from_bytes(user_id.as_bytes());
-        let root = synapse_core::ContentHash::from_bytes(root.as_os_str().as_encoded_bytes());
-        let vault = synapse_core::ContentHash::from_bytes(vault_id.as_bytes());
-        let active = self.active.lock().map_err(|_| LIFECYCLE_UNAVAILABLE)?;
-        match active.as_ref() {
-            Some(partition)
-                if partition.account == account
-                    && partition.root == root
-                    && partition.vault == vault =>
-            {
-                Ok(())
-            }
-            _ => Err(LIFECYCLE_UNAVAILABLE),
-        }
     }
 
     fn invalidate(&self) -> Result<(), &'static str> {
@@ -268,32 +225,12 @@ fn resolve_root(app: &AppHandle, vault_id: &str) -> Result<PathBuf, String> {
     default_root(app, vault_id)
 }
 
-async fn validated_linked_root(app: &AppHandle, vault_id: &str) -> Result<PathBuf, String> {
-    synapse_core::VaultId::parse(vault_id).map_err(|_| LIFECYCLE_UNAVAILABLE)?;
-    let root = resolve_root(app, vault_id).map_err(|_| LIFECYCLE_UNAVAILABLE)?;
-    let metadata = tokio::fs::symlink_metadata(&root)
-        .await
-        .map_err(|_| LIFECYCLE_UNAVAILABLE)?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(LIFECYCLE_UNAVAILABLE.to_owned());
-    }
-    LocalFolderMirror::open_for_vault(root, vault_id)
-        .await
-        .map(|mirror| mirror.root())
-        .map_err(|_| LIFECYCLE_UNAVAILABLE.to_owned())
-}
-
 #[tauri::command]
-pub async fn activate_replica_lifecycle_fence(
-    user_id: String,
+pub fn activate_replica_lifecycle_fence(
     vault_id: String,
-    app: AppHandle,
     fence: State<'_, LifecycleFence>,
 ) -> Result<(), String> {
-    let root = validated_linked_root(&app, &vault_id).await?;
-    fence
-        .activate(&user_id, &vault_id, &root)
-        .map_err(str::to_owned)
+    fence.activate(&vault_id).map_err(str::to_owned)
 }
 
 #[tauri::command]
@@ -377,9 +314,9 @@ pub async fn bind_local_vault_folder(
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use super::{LIFECYCLE_UNAVAILABLE, LifecycleFence};
 
-    use super::LifecycleFence;
+    const COMMANDS_SOURCE: &str = include_str!("commands.rs");
 
     #[test]
     fn lifecycle_fence_refuses_a_missing_partition_generically() {
@@ -389,78 +326,67 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_fence_drops_attestation_after_invalidation() {
+    fn replica_activation_intent_exposes_no_webview_account_or_root() {
+        let activation = COMMANDS_SOURCE
+            .split("pub fn activate_replica_lifecycle_fence(")
+            .nth(1)
+            .and_then(|source| source.split("#[tauri::command]").next())
+            .expect("activation command exists");
+
+        assert!(activation.contains("vault_id: String"));
+        for forbidden in [
+            "user_id",
+            "account",
+            "profile",
+            "app: AppHandle",
+            "validated_linked_root",
+            "path",
+            "token",
+            "note_id",
+            "binding_id",
+            "hash",
+            "generation",
+            "permit",
+            "handle",
+        ] {
+            assert!(
+                !activation.contains(forbidden),
+                "activation bridge must not expose {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn lifecycle_fence_refuses_forgeable_activation_without_native_authority() {
         let fence = LifecycleFence::new();
-        let root = Path::new("/synthetic/linked-replica");
         let vault_id = "0198e5de-1111-7222-8333-444455556666";
 
-        fence
-            .activate("0198e5de-1111-7222-8333-444455556665", vault_id, root)
-            .expect("valid partition activates");
-        assert_eq!(
-            fence.checkpoint_for("0198e5de-1111-7222-8333-444455556665", vault_id, root),
-            Ok(())
-        );
-        fence.invalidate().expect("invalidation succeeds");
-
-        assert_eq!(
-            fence.checkpoint_for("0198e5de-1111-7222-8333-444455556665", vault_id, root),
-            Err("replica lifecycle is unavailable")
-        );
+        assert_eq!(fence.activate(vault_id), Err(LIFECYCLE_UNAVAILABLE));
+        assert_eq!(fence.checkpoint(), Err(LIFECYCLE_UNAVAILABLE));
     }
 
     #[test]
-    fn lifecycle_fence_replaces_a_previous_partition_without_leaking_inputs() {
+    fn lifecycle_refusal_is_generic_and_redacts_forgeable_partition_sentinels() {
         let fence = LifecycleFence::new();
-        let first_root = Path::new("/synthetic/first-replica");
-        let second_root = Path::new("/synthetic/second-replica");
-        let first_vault = "0198e5de-1111-7222-8333-444455556666";
-        let second_vault = "0198e5de-1111-7222-8333-444455556667";
+        let fixture_vault = "0198e5de-1111-7222-8333-444455556666";
 
-        fence
-            .activate(
-                "0198e5de-1111-7222-8333-444455556664",
-                first_vault,
-                first_root,
-            )
-            .expect("first partition activates");
-        fence
-            .activate(
-                "0198e5de-1111-7222-8333-444455556663",
-                second_vault,
-                second_root,
-            )
-            .expect("second partition replaces the first");
-
-        assert_eq!(
-            fence.checkpoint_for(
-                "0198e5de-1111-7222-8333-444455556664",
-                first_vault,
-                first_root
-            ),
-            Err("replica lifecycle is unavailable")
-        );
-        assert_eq!(
-            fence.checkpoint_for(
-                "0198e5de-1111-7222-8333-444455556663",
-                second_vault,
-                second_root
-            ),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn lifecycle_fence_rejects_invalid_vaults_with_a_generic_diagnostic() {
-        let fence = LifecycleFence::new();
-        let fixture_user = "fixture-user-token";
-        let fixture_root = Path::new("/synthetic/fixture-note-id-binding-id.md");
         let error = fence
-            .activate(fixture_user, "not-a-vault-id", fixture_root)
-            .expect_err("invalid vault ids fail closed");
+            .activate(fixture_vault)
+            .expect_err("native authority is unavailable");
 
-        assert_eq!(error, "replica lifecycle is unavailable");
-        for forbidden in [fixture_user, "/synthetic", "note-id", "binding-id", "token"] {
+        assert_eq!(error, LIFECYCLE_UNAVAILABLE);
+        for forbidden in [
+            fixture_vault,
+            "fixture-account-profile",
+            "/synthetic",
+            "fixture-token",
+            "fixture-note-id",
+            "fixture-binding-id",
+            "fixture-hash",
+            "fixture-generation",
+            "fixture-permit",
+            "fixture-handle",
+        ] {
             assert!(!error.contains(forbidden));
         }
     }
