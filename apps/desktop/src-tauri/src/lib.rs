@@ -20,7 +20,6 @@ pub fn run() {
             }
             app.manage(commands::VaultCommands::new());
             app.manage(commands::LocalFolderRegistry::new());
-            app.manage(commands::LifecycleFence::new());
             app.manage(updater::DesktopUpdater::new());
             if let Some(window) = app.get_webview_window("main") {
                 window.set_position(Position::Physical(PhysicalPosition::new(100, 100)))?;
@@ -30,8 +29,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::synapse_request,
             commands::set_instance_url,
-            commands::activate_replica_lifecycle_fence,
-            commands::invalidate_replica_lifecycle_fence,
             commands::ensure_local_vault_folder,
             commands::mirror_local_vault_folder,
             commands::choose_local_vault_folder,

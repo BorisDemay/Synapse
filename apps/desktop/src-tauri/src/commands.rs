@@ -108,53 +108,6 @@ impl LocalFolderRegistry {
     }
 }
 
-const LIFECYCLE_UNAVAILABLE: &str = "replica lifecycle is unavailable";
-
-/// Opaque, process-local authority for the currently active desktop replica.
-///
-/// Its partition fingerprints must never be returned, persisted, formatted, or
-/// serialized. Future filesystem checkpoints use this same mutex before an
-/// irreversible effect.
-pub struct LifecycleFence {
-    active: Mutex<Option<()>>,
-}
-
-impl LifecycleFence {
-    pub fn new() -> Self {
-        Self {
-            active: Mutex::new(None),
-        }
-    }
-
-    fn activate(&self, vault_id: &str) -> Result<(), &'static str> {
-        if synapse_core::VaultId::parse(vault_id).is_err() {
-            return Err(LIFECYCLE_UNAVAILABLE);
-        }
-        Err(LIFECYCLE_UNAVAILABLE)
-    }
-
-    #[allow(dead_code)]
-    fn checkpoint(&self) -> Result<(), &'static str> {
-        self.active
-            .lock()
-            .map_err(|_| LIFECYCLE_UNAVAILABLE)?
-            .as_ref()
-            .map(|_| ())
-            .ok_or(LIFECYCLE_UNAVAILABLE)
-    }
-
-    fn invalidate(&self) -> Result<(), &'static str> {
-        *self.active.lock().map_err(|_| LIFECYCLE_UNAVAILABLE)? = None;
-        Ok(())
-    }
-}
-
-impl Default for LifecycleFence {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
@@ -226,26 +179,11 @@ fn resolve_root(app: &AppHandle, vault_id: &str) -> Result<PathBuf, String> {
 }
 
 #[tauri::command]
-pub fn activate_replica_lifecycle_fence(
-    vault_id: String,
-    fence: State<'_, LifecycleFence>,
-) -> Result<(), String> {
-    fence.activate(&vault_id).map_err(str::to_owned)
-}
-
-#[tauri::command]
-pub fn invalidate_replica_lifecycle_fence(fence: State<'_, LifecycleFence>) -> Result<(), String> {
-    fence.invalidate().map_err(str::to_owned)
-}
-
-#[tauri::command]
 pub async fn ensure_local_vault_folder(
     vault_id: String,
     app: AppHandle,
     registry: State<'_, LocalFolderRegistry>,
-    fence: State<'_, LifecycleFence>,
 ) -> Result<String, String> {
-    fence.checkpoint().map_err(str::to_owned)?;
     let _guard = registry.writes.lock().await;
     let root = resolve_root(&app, &vault_id)?;
     let mirror = LocalFolderMirror::open_for_vault(root, &vault_id).await?;
@@ -260,9 +198,7 @@ pub async fn mirror_local_vault_folder(
     entries: Vec<FolderEntry>,
     app: AppHandle,
     registry: State<'_, LocalFolderRegistry>,
-    fence: State<'_, LifecycleFence>,
 ) -> Result<String, String> {
-    fence.checkpoint().map_err(str::to_owned)?;
     let _guard = registry.writes.lock().await;
     let root = resolve_root(&app, &vault_id)?;
     let mut mirror = LocalFolderMirror::open_for_vault(root, &vault_id).await?;
@@ -276,7 +212,6 @@ pub async fn choose_local_vault_folder(
     vault_id: Option<String>,
     app: AppHandle,
     registry: State<'_, LocalFolderRegistry>,
-    fence: State<'_, LifecycleFence>,
 ) -> Result<Option<String>, String> {
     if let Some(id) = &vault_id {
         synapse_core::VaultId::parse(id).map_err(|_| "invalid vault path")?;
@@ -294,7 +229,7 @@ pub async fn choose_local_vault_folder(
     let path = path.into_path().map_err(|_| "invalid vault path")?;
     let path = path.to_str().ok_or("invalid vault path")?.to_owned();
     if let Some(vault_id) = vault_id {
-        return bind_local_vault_folder(vault_id, path, app, registry, fence)
+        return bind_local_vault_folder(vault_id, path, app, registry)
             .await
             .map(Some);
     }
@@ -307,9 +242,7 @@ pub async fn bind_local_vault_folder(
     path: String,
     app: AppHandle,
     registry: State<'_, LocalFolderRegistry>,
-    fence: State<'_, LifecycleFence>,
 ) -> Result<String, String> {
-    fence.checkpoint().map_err(str::to_owned)?;
     let _guard = registry.writes.lock().await;
     synapse_core::VaultId::parse(&vault_id).map_err(|_| "invalid vault path")?;
     let root = PathBuf::from(path);
@@ -321,103 +254,25 @@ pub async fn bind_local_vault_folder(
 
 #[cfg(test)]
 mod tests {
-    use super::{LIFECYCLE_UNAVAILABLE, LifecycleFence};
-
     const COMMANDS_SOURCE: &str = include_str!("commands.rs");
 
     #[test]
-    fn lifecycle_fence_refuses_a_missing_partition_generically() {
-        let fence = LifecycleFence::new();
-
-        assert_eq!(fence.checkpoint(), Err("replica lifecycle is unavailable"));
-    }
-
-    #[test]
-    fn replica_activation_intent_exposes_no_webview_account_or_root() {
-        let activation = COMMANDS_SOURCE
-            .split("pub fn activate_replica_lifecycle_fence(")
-            .nth(1)
-            .and_then(|source| source.split("#[tauri::command]").next())
-            .expect("activation command exists");
-
-        assert!(activation.contains("vault_id: String"));
-        for forbidden in [
-            "user_id",
-            "account",
-            "profile",
-            "app: AppHandle",
-            "validated_linked_root",
-            "path",
-            "token",
-            "note_id",
-            "binding_id",
-            "hash",
-            "generation",
-            "permit",
-            "handle",
-        ] {
-            assert!(
-                !activation.contains(forbidden),
-                "activation bridge must not expose {forbidden}"
-            );
-        }
-    }
-
-    #[test]
-    fn lifecycle_fence_refuses_forgeable_activation_without_native_authority() {
-        let fence = LifecycleFence::new();
-        let vault_id = "0198e5de-1111-7222-8333-444455556666";
-
-        assert_eq!(fence.activate(vault_id), Err(LIFECYCLE_UNAVAILABLE));
-        assert_eq!(fence.checkpoint(), Err(LIFECYCLE_UNAVAILABLE));
-    }
-
-    #[test]
-    fn lifecycle_refusal_is_generic_and_redacts_forgeable_partition_sentinels() {
-        let fence = LifecycleFence::new();
-        let fixture_vault = "0198e5de-1111-7222-8333-444455556666";
-
-        let error = fence
-            .activate(fixture_vault)
-            .expect_err("native authority is unavailable");
-
-        assert_eq!(error, LIFECYCLE_UNAVAILABLE);
-        for forbidden in [
-            fixture_vault,
-            "fixture-account-profile",
-            "/synthetic",
-            "fixture-token",
-            "fixture-note-id",
-            "fixture-binding-id",
-            "fixture-hash",
-            "fixture-generation",
-            "fixture-permit",
-            "fixture-handle",
-        ] {
-            assert!(!error.contains(forbidden));
-        }
-    }
-
-    #[test]
-    fn replica_commands_checkpoint_before_their_first_effectful_seam() {
-        for (command, first_effect) in [
-            ("ensure_local_vault_folder", "resolve_root(&app, &vault_id)"),
-            ("mirror_local_vault_folder", "resolve_root(&app, &vault_id)"),
-            ("bind_local_vault_folder", "PathBuf::from(path)"),
+    fn existing_replica_commands_do_not_require_future_lifecycle_authority() {
+        for command in [
+            "ensure_local_vault_folder",
+            "mirror_local_vault_folder",
+            "bind_local_vault_folder",
+            "choose_local_vault_folder",
         ] {
             let body = COMMANDS_SOURCE
                 .split(&format!("pub async fn {command}("))
                 .nth(1)
                 .and_then(|source| source.split("#[tauri::command]").next())
-                .expect("replica command exists");
-            let checkpoint = body
-                .find("fence.checkpoint()")
-                .expect("replica command checks native lifecycle authority");
-            let effect = body.find(first_effect).expect("first effect seam exists");
+                .expect("existing replica command exists");
 
             assert!(
-                checkpoint < effect,
-                "{command} must check native authority before {first_effect}"
+                !body.contains("LifecycleFence") && !body.contains("fence."),
+                "{command} must preserve the pre-R05.3b projection contract"
             );
         }
     }
