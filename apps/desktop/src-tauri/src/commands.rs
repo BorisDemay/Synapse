@@ -108,7 +108,7 @@ impl LocalFolderRegistry {
     }
 }
 
-fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
+fn config_path<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<PathBuf, String> {
     let dir = app
         .path()
         .app_config_dir()
@@ -116,7 +116,7 @@ fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("local-folders.json"))
 }
 
-fn load_config(app: &AppHandle) -> FolderConfigFile {
+fn load_config<R: tauri::Runtime>(app: &AppHandle<R>) -> FolderConfigFile {
     let path = match config_path(app) {
         Ok(path) => path,
         Err(_) => return FolderConfigFile::default(),
@@ -127,7 +127,10 @@ fn load_config(app: &AppHandle) -> FolderConfigFile {
         .unwrap_or_default()
 }
 
-fn save_config(app: &AppHandle, config: &FolderConfigFile) -> Result<(), String> {
+fn save_config<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    config: &FolderConfigFile,
+) -> Result<(), String> {
     let path = config_path(app)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|_| "local folder is unavailable")?;
@@ -154,7 +157,7 @@ fn save_config(app: &AppHandle, config: &FolderConfigFile) -> Result<(), String>
     Ok(())
 }
 
-fn default_root(app: &AppHandle, vault_id: &str) -> Result<PathBuf, String> {
+fn default_root<R: tauri::Runtime>(app: &AppHandle<R>, vault_id: &str) -> Result<PathBuf, String> {
     let base = app
         .path()
         .document_dir()
@@ -163,7 +166,11 @@ fn default_root(app: &AppHandle, vault_id: &str) -> Result<PathBuf, String> {
     default_folder_path(&base, vault_id)
 }
 
-fn persist_root(app: &AppHandle, vault_id: &str, root: &std::path::Path) -> Result<(), String> {
+fn persist_root<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    vault_id: &str,
+    root: &std::path::Path,
+) -> Result<(), String> {
     let mut config = load_config(app);
     config
         .roots
@@ -171,11 +178,40 @@ fn persist_root(app: &AppHandle, vault_id: &str, root: &std::path::Path) -> Resu
     save_config(app, &config)
 }
 
-fn resolve_root(app: &AppHandle, vault_id: &str) -> Result<PathBuf, String> {
+fn resolve_root<R: tauri::Runtime>(app: &AppHandle<R>, vault_id: &str) -> Result<PathBuf, String> {
     if let Some(stored) = load_config(app).roots.get(vault_id) {
         return Ok(PathBuf::from(stored));
     }
     default_root(app, vault_id)
+}
+
+enum ReplicaProjection {
+    Ensure,
+    Mirror(Vec<FolderEntry>),
+    Bind(String),
+}
+
+async fn project_local_vault_folder<R: tauri::Runtime>(
+    vault_id: String,
+    app: AppHandle<R>,
+    registry: &LocalFolderRegistry,
+    projection: ReplicaProjection,
+) -> Result<String, String> {
+    let _guard = registry.writes.lock().await;
+    let root = match &projection {
+        ReplicaProjection::Ensure | ReplicaProjection::Mirror(_) => resolve_root(&app, &vault_id)?,
+        ReplicaProjection::Bind(path) => {
+            synapse_core::VaultId::parse(&vault_id).map_err(|_| "invalid vault path")?;
+            PathBuf::from(path)
+        }
+    };
+    let mut mirror = LocalFolderMirror::open_for_vault(root, &vault_id).await?;
+    match projection {
+        ReplicaProjection::Ensure | ReplicaProjection::Bind(_) => mirror.claim_selection().await?,
+        ReplicaProjection::Mirror(entries) => mirror.replace_snapshot(&entries).await?,
+    }
+    persist_root(&app, &vault_id, &mirror.root())?;
+    Ok(mirror.root().to_string_lossy().into_owned())
 }
 
 #[tauri::command]
@@ -184,12 +220,7 @@ pub async fn ensure_local_vault_folder(
     app: AppHandle,
     registry: State<'_, LocalFolderRegistry>,
 ) -> Result<String, String> {
-    let _guard = registry.writes.lock().await;
-    let root = resolve_root(&app, &vault_id)?;
-    let mirror = LocalFolderMirror::open_for_vault(root, &vault_id).await?;
-    mirror.claim_selection().await?;
-    persist_root(&app, &vault_id, &mirror.root())?;
-    Ok(mirror.root().to_string_lossy().into_owned())
+    project_local_vault_folder(vault_id, app, &registry, ReplicaProjection::Ensure).await
 }
 
 #[tauri::command]
@@ -199,12 +230,7 @@ pub async fn mirror_local_vault_folder(
     app: AppHandle,
     registry: State<'_, LocalFolderRegistry>,
 ) -> Result<String, String> {
-    let _guard = registry.writes.lock().await;
-    let root = resolve_root(&app, &vault_id)?;
-    let mut mirror = LocalFolderMirror::open_for_vault(root, &vault_id).await?;
-    mirror.replace_snapshot(&entries).await?;
-    persist_root(&app, &vault_id, &mirror.root())?;
-    Ok(mirror.root().to_string_lossy().into_owned())
+    project_local_vault_folder(vault_id, app, &registry, ReplicaProjection::Mirror(entries)).await
 }
 
 #[tauri::command]
@@ -243,37 +269,47 @@ pub async fn bind_local_vault_folder(
     app: AppHandle,
     registry: State<'_, LocalFolderRegistry>,
 ) -> Result<String, String> {
-    let _guard = registry.writes.lock().await;
-    synapse_core::VaultId::parse(&vault_id).map_err(|_| "invalid vault path")?;
-    let root = PathBuf::from(path);
-    let mirror = LocalFolderMirror::open_for_vault(root, &vault_id).await?;
-    mirror.claim_selection().await?;
-    persist_root(&app, &vault_id, &mirror.root())?;
-    Ok(mirror.root().to_string_lossy().into_owned())
+    project_local_vault_folder(vault_id, app, &registry, ReplicaProjection::Bind(path)).await
 }
 
 #[cfg(test)]
 mod tests {
-    const COMMANDS_SOURCE: &str = include_str!("commands.rs");
+    use super::{LocalFolderRegistry, ReplicaProjection, project_local_vault_folder};
+    use crate::local_folder::FolderEntry;
 
-    #[test]
-    fn existing_replica_commands_do_not_require_future_lifecycle_authority() {
-        for command in [
-            "ensure_local_vault_folder",
-            "mirror_local_vault_folder",
-            "bind_local_vault_folder",
-            "choose_local_vault_folder",
-        ] {
-            let body = COMMANDS_SOURCE
-                .split(&format!("pub async fn {command}("))
-                .nth(1)
-                .and_then(|source| source.split("#[tauri::command]").next())
-                .expect("existing replica command exists");
+    #[tokio::test]
+    async fn projection_commands_share_a_mock_runtime_path() {
+        let app = tauri::test::mock_app();
+        let registry = LocalFolderRegistry::new();
+        let folder = tempfile::tempdir().expect("temporary projection folder");
+        let vault_id = "0198e5de-1111-7222-8333-444455556666".to_owned();
 
-            assert!(
-                !body.contains("LifecycleFence") && !body.contains("fence."),
-                "{command} must preserve the pre-R05.3b projection contract"
-            );
-        }
+        project_local_vault_folder(
+            vault_id.clone(),
+            app.handle().clone(),
+            &registry,
+            ReplicaProjection::Bind(folder.path().to_string_lossy().into_owned()),
+        )
+        .await
+        .expect("binding an existing projection succeeds");
+        project_local_vault_folder(
+            vault_id.clone(),
+            app.handle().clone(),
+            &registry,
+            ReplicaProjection::Ensure,
+        )
+        .await
+        .expect("ensuring an existing projection succeeds");
+        project_local_vault_folder(
+            vault_id,
+            app.handle().clone(),
+            &registry,
+            ReplicaProjection::Mirror(vec![FolderEntry::Note {
+                path: "replica.md".to_owned(),
+                markdown: "synthetic replica".to_owned(),
+            }]),
+        )
+        .await
+        .expect("mirroring an existing projection succeeds");
     }
 }
