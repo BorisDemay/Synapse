@@ -38,6 +38,28 @@ switch vers un autre compte ayant le même coffre, ni qu’il publie après une
 invalidation. Cette ADR comble exclusivement cette lacune d’autorité ; elle ne
 autorise ni import, ni watcher, ni nouveau format cryptographique.
 
+## Matrice RED documentaire — sources effectivement observées
+
+Cette matrice est la preuve RED préalable à toute interface ou implémentation
+R05.3b.10/R05.3c. Une ligne « absent / non admissible » ne peut être transformée
+en fournisseur par convention, fallback, valeur mono-profil ou adaptation d’une
+valeur déjà disponible. Les références décrivent le dépôt à la date de cette
+ADR; elles ne constituent pas une autorisation de recopier une valeur de Vue,
+un cookie ou une persistance dans Rust.
+
+| Fournisseur exigé | Source réelle observée | Verdict RED et raison fail-closed |
+| --- | --- | --- |
+| `DesktopProfileSource` | Le profil visible existe seulement dans Pinia : `auth.userId` est rempli depuis `GET /v1/session` ou depuis le cache de session (`apps/web/src/stores/auth.ts:99-147`), et le mode local fixe littéralement `"local-device"` (`apps/web/src/stores/auth.ts:87-98`). Rust ne gère que `VaultCommands`, `LocalFolderRegistry` et l’updater (`apps/desktop/src-tauri/src/lib.rs:21-23`); aucune identité de profil active n’y est détenue. | **Absent / non admissible.** Un snapshot Vue, le cache IndexedDB, `app_data_dir`, l’origine ou la valeur locale synthétique ne prouvent pas un profil desktop Rust actif. |
+| `AccountAuthoritySource` | Le client Rust sait appeler `Session` et `ListVaults` via le contrat fermé (`apps/desktop/src-tauri/src/http.rs:44-83`, `350-355`, `427-430`) et expose des helpers qui lisent respectivement `user_id` et des IDs de coffre (`554-559`, `638-650`). Mais `VaultCommands` ne conserve que `Option<Arc<InstanceClient>>` (`apps/desktop/src-tauri/src/commands.rs:18-20`), et `InstanceClient` ne garde qu’un cookie de transport, éventuellement persisté (`apps/desktop/src-tauri/src/http.rs:128-133`, `194-199`). | **Absent / non admissible comme autorité.** Il n’existe pas de résultat Session/ListVaults détenu par Rust, associé à un profil desktop, revalidé pour le coffre demandé et invalidé au logout/switch. Le cookie et les réponses relayées au WebView ne sont pas cette preuve. |
+| `LinkedFolderSource` | Le sélecteur natif rend un chemin au WebView puis appelle `bind_local_vault_folder` avec `vault_id` et chemin (`apps/desktop/src-tauri/src/commands.rs:237-273`). La projection résout une table persistée `vault_id → chemin` ou une racine par défaut (`160-186`), ouvre le manifeste avec `owner = vault_id` (`208-214`; `apps/desktop/src-tauri/src/local_folder.rs:56-114`) et ne réclame un dossier vide qu’à la sélection (`116-135`). | **Absent / non admissible comme liaison autorisée.** La racine est reçue depuis Vue ou déduite de config/app-data et le manifeste n’atteste que la valeur `owner` fournie. Ni chemin, ni manifest, ni `vault_id`, hash ou `binding_id` ne prouve la partition complète ni une revalidation native indépendante. |
+| Frontière lock/logout/switch requise par les trois fournisseurs | `unlock`/`lock` publient directement `currentVaultId`/`isUnlocked` dans le store (`apps/web/src/stores/vault.ts:358-381`); `logout` verrouille puis efface l’authentification (`apps/web/src/stores/auth.ts:232-252`); la vue appelle directement ces méthodes (`apps/web/src/views/VaultView.vue:1270-1280`, `1315-1324`). Le miroir ne lit ces valeurs qu’après les actions Pinia et envoie un snapshot complet (`apps/desktop/src/platform/local-folder.ts:35-68`). Rust n’a aucun commande de transition dans son handler (`apps/desktop/src-tauri/src/lib.rs:29-39`). | **Absent / non admissible.** Aucune invalidation Rust ne précède la publication Vue; le mutex `writes` ne contient ni identité ni cycle de vie (`apps/desktop/src-tauri/src/commands.rs:100-108`, `194-214`). |
+
+Le flux de sélection courant ne doit donc pas être réutilisé comme preuve : il
+reste utile comme observation UX native, mais sa révalidation actuelle est
+fondée sur les entrées non autoritatives ci-dessus. De même, Session et
+ListVaults sont des primitives de transport existantes, pas une
+`AccountAuthoritySource` disponible.
+
 ## Décision
 
 ### Partition et autorité Rust non exportable
@@ -59,28 +81,41 @@ fermé `Session` pour le sujet authentifié et `ListVaults` pour vérifier que c
 sujet est actuellement autorisé sur le coffre demandé. La réponse n’est jamais
 fournie par Vue, mise en cache durablement comme permission ni déduite du cookie.
 
-Le dépôt ne possède pas encore de source native de profil, de contexte local
-actif ou de liaison autorisée avec la racine. Il est donc interdit à une tranche
-d’implémentation de les imaginer à partir de `app_data_dir`, de l’origine HTTP,
-du manifeste ou de `vault_id`. Cette tranche doit introduire des fournisseurs
-Rust explicites, chacun fermé et testable, ou rester bloquée :
+Le dépôt ne possède pas encore ces sources comme autorités natives. Il est donc
+interdit à une tranche d’implémentation de définir maintenant des traits,
+structs, valeurs de repli ou un mode mono-profil à partir de `app_data_dir`, de
+l’origine HTTP, du manifeste ou de `vault_id`. Une signature serait fictive tant
+que son propriétaire et son entrée de vérité ne sont pas apportés par un flux
+réel. R05.3b.10/R05.3c restent bloquées.
 
-1. `DesktopProfileSource` retourne l’identité opaque du profil actif ou échoue ;
-   une installation mono-profil doit le déclarer explicitement dans cette source,
-   jamais l’inférer du chemin OS.
-2. `AccountAuthoritySource` retourne soit « mode local autorisé », soit le sujet
-   issu de la session Rust et le résultat d’autorisation de coffre obtenu par le
-   client HTTP Rust ; toute réponse absente, non authentifiée, invalide ou
-   contradictoire échoue fermée.
-3. `LinkedFolderSource` revalide, pour la partition complète, le dossier lié
-   choisi par le flux natif, sa racine sûre et son manifeste propriétaire. Il ne
-   reçoit pas de chemin depuis Vue et ne traite jamais une entrée du manifeste
+Une future tranche de **conception**, distincte de R05.3b.10, ne pourra définir
+les interfaces Rust fermées minimales qu’après avoir démontré simultanément :
+
+1. `DesktopProfileSource` : un propriétaire Rust de l’identité opaque du profil
+   actif, créée/invalidée par un flux desktop réel; une installation mono-profil
+   devra être déclarée par ce propriétaire, jamais inférée du chemin OS.
+2. `AccountAuthoritySource` : un propriétaire Rust qui appelle lui-même Session,
+   conserve seulement en mémoire le sujet opaque et revalide via ListVaults
+   l’accès du coffre ciblé; le mode local devra être une branche explicite sans
+   sujet synthétique ni requête distante.
+3. `LinkedFolderSource` : un propriétaire Rust de la sélection et de sa
+   revalidation pour la partition complète; il devra résoudre la racine sûre et
+   contrôler le manifeste sans accepter un chemin Vue ni traiter le manifeste
    comme autorisation.
 
-L’autorité assemble ces trois résultats elle-même à chaque activation et lors de
-chaque reprise. Elle garde les valeurs opaques seulement en mémoire pendant que
+À cette condition seulement, les trois sources devront rester privées à Rust,
+non sérialisables et non `Debug`; leurs valeurs opaques ne vivront qu’en mémoire
+de l’activation et ne produiront que des erreurs génériques. L’autorité les
+assemblera elle-même à chaque activation/reprise et les invalidera avant toute
+frontière filesystem, persistance canonique, outbox, publication Vue ou réseau.
+Cette phrase est une précondition vérifiable, non la création anticipée de ces
+interfaces.
+
+Lorsque les préconditions précédentes seront démontrées et l’autorité créée,
+elle assemblera elle-même ces trois résultats à chaque activation et lors de
+chaque reprise. Elle gardera les valeurs opaques seulement en mémoire pendant que
 la partition est active, sans `Debug` ni diagnostics détaillés. Une absence,
-erreur, changement, désaccord ou échec de revalidation refuse l’opération avant
+erreur, changement, désaccord ou échec de revalidation refusera l’opération avant
 filesystem, persistance canonique, outbox, publication Vue ou réseau.
 
 ### Pont intentionnel minimal

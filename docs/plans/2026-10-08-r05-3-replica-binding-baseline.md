@@ -19,14 +19,23 @@ persistance plaintext de candidate, baseline ou variante n’est permise.
 
 1. R05.2 est vert : elle classe un candidat sans toucher état canonique,
    manifeste ou fichiers.
-2. **R05.3b.10a — barrière native de cycle de vie** est décidée par ADR 0024
-   et doit être implémentée, avec ses preuves RED→GREEN, avant tout code
-   d’installation ou de reprise R05.3b.10. Elle ordonne l’invalidation native
-   achevée avant toute purge/publication Vue lors d’un lock/logout/switch, et
-   l’activation native après un contexte canonique valide.
-3. **R05.3b — installer binding + baseline** est intégrée et validée avant que
+2. **R05.3b.10ad — sources d’autorité natives explicites** est le gate
+   documentaire fail-closed d’ADR 0025. Sa matrice RED doit d’abord démontrer,
+   pour chaque fournisseur, une source Rust réelle ou son absence non
+   admissible. À l’état actuel, les trois sources sont absentes : aucun code
+   R05.3b.10/R05.3c, aucune interface fictive et aucun fallback mono-profil ne
+   sont autorisés.
+3. **R05.3b.10a — barrière native de cycle de vie** est décidée par ADR 0024
+   mais reste elle aussi interdite tant qu’une tranche de conception distincte
+   n’a pas démontré les propriétaires réels des trois sources d’ADR 0025. Une
+   fois ce gate levé, elle devra être implémentée avec ses preuves RED→GREEN
+   avant tout code d’installation ou de reprise R05.3b.10. Elle ordonne
+   l’invalidation native achevée avant toute purge/publication Vue lors d’un
+   lock/logout/switch, et l’activation native après un contexte canonique
+   valide.
+4. **R05.3b — installer binding + baseline** est intégrée et validée avant que
    tout code d’import puisse être écrit ou activé.
-4. **R05.3c — import confirmé** dépend de R05.3b et reste désactivé sans ses
+5. **R05.3c — import confirmé** dépend de R05.3b et reste désactivé sans ses
    preuves de passage. R05.4 (rename/delete) et R05.5 (watcher/UX) dépendent
    ensuite de R05.3c, sans la contourner.
 
@@ -35,6 +44,45 @@ d’abord pour l’absence exacte, l’implémentation minimale la rend verte, p
 suite touchée est exécutée. Les fixtures sont synthétiques et les assertions de
 diagnostic vérifient l’absence de Markdown, chemin, clé et secret hors des
 frontières clientes.
+
+## R05.3b.10ad — Gate documentaire : sources d’autorité natives
+
+### RED observé et blocage actuel
+
+ADR 0025 consigne la matrice de preuves complète. Les sources observées ne
+peuvent pas constituer les fournisseurs requis : le profil est un état Pinia
+(`apps/web/src/stores/auth.ts:87-147`), Session/ListVaults sont relayés par le
+client HTTP Rust sans contexte d’autorité détenu (`apps/desktop/src-tauri/src/http.rs:350-355`,
+`427-430`, `554-559`, `638-650`), et la liaison de dossier est une table
+persistée `vault_id → chemin` / un manifest `owner` (`apps/desktop/src-tauri/src/commands.rs:160-214`).
+Le lock/logout/switch publie directement les stores Vue sans transition Rust
+(`apps/web/src/stores/vault.ts:358-381`, `apps/web/src/stores/auth.ts:232-252`).
+
+La matrice échoue donc architecturalement pour `DesktopProfileSource`,
+`AccountAuthoritySource` et `LinkedFolderSource`. `app_data_dir`, origine,
+cookie, `vault_id`, manifest, chemin, hash, contenu ou snapshot Vue sont
+explicitement non admissibles. Cette tranche ne crée ni trait Rust ni contrat de
+pont : sans propriétaire réel, les rendre typés donnerait une interface sans
+source de vérité.
+
+### Précondition GREEN de la tranche de conception suivante
+
+Avant toute ligne de code R05.3b.10a/b/c, une tranche de conception ultérieure
+doit apporter et tracer un flux réel pour chacun des trois propriétaires Rust :
+
+1. profil desktop opaque actif, créé et invalidé nativement;
+2. sujet Session + autorisation ListVaults revalidée nativement pour le coffre,
+   ou branche locale explicite sans sujet distant synthétique;
+3. sélection et revalidation natives de la racine liée pour la partition
+   complète, sans chemin entrant de Vue ni manifest autoritatif.
+
+Son RED déterministe doit prouver l’absence/refus de chaque source et zéro effet
+filesystem, persistance, publication, outbox ou réseau. Son GREEN devra ensuite
+spécifier des interfaces privées/non sérialisables, leur propriétaire, leur
+durée de vie mémoire et leurs erreurs génériques, puis prouver que lock/logout/
+switch invalident Rust avant toute publication Vue. Jusqu’à cette démonstration,
+le navigateur n’obtient aucun no-op ni signal de lock et les tranches
+R05.3b.10/R05.3c restent bloquées fail-closed.
 
 ## R05.3b.10a — Prérequis : barrière native de cycle de vie
 
