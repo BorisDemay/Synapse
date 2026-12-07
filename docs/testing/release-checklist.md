@@ -16,7 +16,7 @@ completed successfully with all jobs green:
 - `verify-e2e`: built-web real-API/PostgreSQL recovery journeys.
 - `verify-recovery` and `verify-selfhosted`: isolated backup/restore, deployment
   drill and self-hosting checks.
-- `desktop-native (ubuntu-latest)` and `desktop-native (windows-latest)`:
+- `desktop-native (ubuntu-24.04)` and `desktop-native (windows-latest)`:
   native Tauri recovery, not merely two browser contexts.
 - `desktop-bundle` on both OS targets, `images` and `publish`.
 

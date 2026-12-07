@@ -18,7 +18,7 @@ jobs:
   # union of their `just` recipes is exactly the `just verify` dependency list.
   verify-code:
     if: github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       SYNAPSE_DATABASE_URL: postgres://postgres@127.0.0.1:55432/synapse_test
@@ -64,7 +64,7 @@ jobs:
 
   verify-e2e:
     if: github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
       SYNAPSE_DATABASE_URL: postgres://postgres@127.0.0.1:55432/synapse_test
@@ -103,7 +103,7 @@ jobs:
 
   verify-selfhosted:
     if: github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -122,7 +122,7 @@ jobs:
 
   verify-recovery:
     if: github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -141,7 +141,7 @@ jobs:
 
   verify-release-drill:
     if: github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -165,7 +165,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ github.event_name == 'push' && fromJSON('["windows-latest"]') || fromJSON('["ubuntu-latest", "windows-latest"]') }}
+        os: ${{ github.event_name == 'push' && fromJSON('["windows-latest"]') || fromJSON('["ubuntu-24.04", "windows-latest"]') }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - name: Reclaim Linux runner disk space

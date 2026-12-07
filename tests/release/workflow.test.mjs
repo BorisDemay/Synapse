@@ -51,7 +51,7 @@ test("pull requests retain verification without publication", async () => {
   assert.match(workflow, /pull_request:/u);
   assert.match(workflow, /desktop-native:/u);
   assert.match(workflow, /test:native/u);
-  assert.match(workflow, /ubuntu-latest/u);
+  assert.match(workflow, /ubuntu-24\.04/u);
   assert.match(workflow, /windows-latest/u);
   assert.doesNotMatch(workflow, /gh release create|synapse-deploy/u);
 });
