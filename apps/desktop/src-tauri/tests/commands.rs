@@ -47,6 +47,9 @@ async fn bridge_retries_a_transient_instance_disconnect() {
         let (first, _) = listener.accept().await.expect("first connection");
         drop(first);
         let (mut second, _) = listener.accept().await.expect("retry connection");
+        // Closing a socket with unread request bytes makes the kernel send RST
+        // instead of FIN, which can reach the client before the response.
+        read_request(&mut second).await;
         use tokio::io::AsyncWriteExt;
         second
             .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
@@ -67,4 +70,28 @@ async fn bridge_retries_a_transient_instance_disconnect() {
         .expect("transient disconnect is retried");
     assert_eq!(response.status, 204);
     server.await.expect("server completes");
+}
+
+async fn read_request(stream: &mut tokio::net::TcpStream) {
+    use tokio::io::AsyncReadExt;
+    let mut request = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    loop {
+        let read = stream.read(&mut chunk).await.expect("request reads");
+        assert_ne!(read, 0, "client closed before sending a full request");
+        request.extend_from_slice(&chunk[..read]);
+        let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
+            continue;
+        };
+        let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+        let body_length = headers
+            .lines()
+            .find_map(|line| line.strip_prefix("content-length:"))
+            .map_or(0, |value| {
+                value.trim().parse().expect("content length parses")
+            });
+        if request.len() >= end + 4 + body_length {
+            return;
+        }
+    }
 }
