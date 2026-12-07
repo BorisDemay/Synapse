@@ -5,6 +5,12 @@ overrides:
   vite-plugin-static-copy>chokidar: 4.0.3
   # Patches the high-severity advisory GHSA-68fv-2mgg-jv7q pulled in by Vue compiler-core.
   source-map-js: 1.2.2
+  # Dev-only advisories: jsdom 25 pins ws 8.21 (GHSA high); js-beautify (via
+  # @vue/test-utils) and @vue/language-core (via vue-tsc) pull glob/minimatch
+  # versions with ReDoS and traversal advisories.
+  ws@8: 8.23.1
+  glob@<14.0.6: 14.0.7
+  minimatch@<11.0.8: 11.0.10
 
 packages:
   - "apps/*"
