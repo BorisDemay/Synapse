@@ -1,3 +1,4 @@
+pub mod assistant_relay;
 pub mod auth;
 pub mod health;
 pub mod security;

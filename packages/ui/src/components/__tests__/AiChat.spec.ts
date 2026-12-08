@@ -22,6 +22,20 @@ describe("AiChat", () => {
     ]);
   });
 
+  it("nomme le relais de l’instance quand il transporte les notes liées", async () => {
+    const wrapper = mount(AiChat, {
+      props: { attachments: [], connected: true, messages: [] },
+    });
+    expect(wrapper.get('[role="note"]').text()).toContain(
+      "n’empruntent jamais le serveur Synapse",
+    );
+
+    await wrapper.setProps({ relayed: true });
+    const notice = wrapper.get('[role="note"]').text();
+    expect(notice).toContain("relais ChatGPT de votre instance Synapse");
+    expect(notice).not.toContain("jamais le serveur Synapse");
+  });
+
   it("propose la connexion ChatGPT quand ce fournisseur est choisi", async () => {
     const wrapper = mount(AiChat, {
       props: {

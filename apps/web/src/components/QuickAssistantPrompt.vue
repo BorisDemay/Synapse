@@ -17,8 +17,10 @@ const props = withDefaults(
     model: string;
     models: CodexModelOption[];
     open: boolean;
+    /** ChatGPT calls go through the instance relay (ADR 0026). */
+    relayed?: boolean;
   }>(),
-  { activeNote: false, busy: false },
+  { activeNote: false, busy: false, relayed: false },
 );
 
 const emit = defineEmits<{
@@ -172,8 +174,12 @@ watch(
         <p class="quick-assistant-consent" role="note">
           {{
             props.activeNote
-              ? "Avant l’envoi : le texte en clair de la note actuellement ouverte (y compris son brouillon enregistré juste avant l’envoi) sera transmis par cet appareil au fournisseur d’IA configuré."
-              : "Aucune note active ne sera transmise comme contexte. Vous pouvez demander à l’assistant de créer une note."
+              ? props.relayed
+                ? "Avant l’envoi : le texte en clair de la note actuellement ouverte (y compris son brouillon enregistré juste avant l’envoi) sera transmis au fournisseur d’IA configuré en passant par le relais ChatGPT de votre instance Synapse."
+                : "Avant l’envoi : le texte en clair de la note actuellement ouverte (y compris son brouillon enregistré juste avant l’envoi) sera transmis par cet appareil au fournisseur d’IA configuré."
+              : props.relayed
+                ? "Aucune note active ne sera transmise comme contexte. Votre demande passera par le relais ChatGPT de votre instance Synapse. Vous pouvez demander à l’assistant de créer une note."
+                : "Aucune note active ne sera transmise comme contexte. Vous pouvez demander à l’assistant de créer une note."
           }}
         </p>
         <p v-if="unavailableHint" class="quick-assistant-hint" role="status">

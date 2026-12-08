@@ -11,6 +11,7 @@ import {
   listCodexModels,
 } from "./codex-client";
 import { CODEX_CLIENT_VERSION } from "./codex-oauth";
+import { assertAllowedAssistantTransport } from "./transport-policy";
 
 const token = "sk-test-secret-token-do-not-leak";
 
@@ -2830,6 +2831,179 @@ describe("completeCodexChat", () => {
     await expect(
       listCodexModels({ token, transport: "chatgpt" }),
     ).rejects.toThrow("Aucun modèle n’est disponible pour l’assistant.");
+  });
+});
+
+describe("instance ChatGPT relay transport", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const page = "https://notes.example.test";
+
+  it("lists and answers through the same-origin relay with the ChatGPT headers", async () => {
+    vi.stubGlobal("window", { location: { origin: page } });
+    const fetchSpy = vi.fn(async (url: string, _init?: RequestInit) =>
+      url.includes("/models")
+        ? new Response(
+            JSON.stringify({
+              models: [{ slug: "gpt-6-sol", visibility: "list" }],
+            }),
+            { status: 200 },
+          )
+        : new Response(
+            'data: {"type":"response.completed","response":{"output_text":"Relayé."}}\n\n',
+            { headers: { "content-type": "text/event-stream" }, status: 200 },
+          ),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    await expect(
+      listCodexModels({
+        accountId: "acct-42",
+        chatgptRelay: true,
+        token,
+        transport: "chatgpt",
+      }),
+    ).resolves.toEqual([expect.objectContaining({ id: "gpt-6-sol" })]);
+    await expect(
+      completeCodexChat({
+        accountId: "acct-42",
+        chatgptRelay: true,
+        instructions: "Rédige.",
+        messages: [{ content: "Écris.", role: "user" }],
+        model: "gpt-6-sol",
+        token,
+        transport: "chatgpt",
+      }),
+    ).resolves.toBe("Relayé.");
+
+    const [modelsUrl, modelsInit] = fetchSpy.mock.calls[0] ?? [];
+    expect(modelsUrl).toBe(
+      `${page}/v1/assistant/chatgpt/models?client_version=${CODEX_CLIENT_VERSION}`,
+    );
+    const [responsesUrl, responsesInit] = fetchSpy.mock.calls[1] ?? [];
+    expect(responsesUrl).toBe(`${page}/v1/assistant/chatgpt/responses`);
+    for (const init of [modelsInit, responsesInit]) {
+      expect(init?.credentials).toBe("same-origin");
+      expect(init?.headers).toEqual(
+        expect.objectContaining({
+          Authorization: `Bearer ${token}`,
+          "ChatGPT-Account-ID": "acct-42",
+          originator: "codex_cli_rs",
+          version: CODEX_CLIENT_VERSION,
+        }),
+      );
+    }
+  });
+
+  it.each([
+    [401, "Session Synapse expirée"],
+    [429, "relais ChatGPT de l’instance est occupé"],
+    [502, "relais ChatGPT de l’instance n’a pas pu transmettre"],
+  ])(
+    "tells a relay refusal %i apart from a provider answer",
+    async (status, message) => {
+      vi.stubGlobal("window", { location: { origin: page } });
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          async () =>
+            new Response("", {
+              headers: { "synapse-relay-error": "1" },
+              status,
+            }),
+        ),
+      );
+      const send = () =>
+        completeCodexChat({
+          chatgptRelay: true,
+          instructions: "Rédige.",
+          messages: [{ content: "Écris.", role: "user" }],
+          model: "gpt-6-sol",
+          token,
+          transport: "chatgpt",
+        });
+      await expect(send()).rejects.toThrow(message);
+      await expect(
+        listCodexModels({ chatgptRelay: true, token, transport: "chatgpt" }),
+      ).rejects.toThrow(message);
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => new Response("", { status: 401 })),
+      );
+      await expect(send()).rejects.toThrow(
+        "Clé ou jeton refusé par le fournisseur.",
+      );
+    },
+  );
+
+  it("keeps Platform keys on OpenAI even when a relay flag is passed", async () => {
+    vi.stubGlobal("window", { location: { origin: page } });
+    const fetchSpy = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ output_text: "Direct." }), {
+        headers: { "content-type": "application/json" },
+        status: 200,
+      }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    await completeCodexChat({
+      chatgptRelay: true,
+      instructions: "Rédige.",
+      messages: [{ content: "Écris.", role: "user" }],
+      model: "gpt-6-sol",
+      token,
+    });
+    expect(fetchSpy.mock.calls[0]?.[0]).toBe(CODEX_RESPONSES_URL);
+  });
+
+  it("refuses the relay outside an http(s) page before any fetch", async () => {
+    vi.stubGlobal("window", { location: { origin: "tauri://localhost" } });
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    await expect(
+      completeCodexChat({
+        chatgptRelay: true,
+        instructions: "Rédige.",
+        messages: [{ content: "Écris.", role: "user" }],
+        model: "gpt-6-sol",
+        token,
+        transport: "chatgpt",
+      }),
+    ).rejects.toThrow("La destination de l’assistant n’est pas autorisée.");
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("assistant transport policy relay routes", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("admits only the ChatGPT provider on the page origin and relay routes", () => {
+    vi.stubGlobal("window", {
+      location: { origin: "https://notes.example.test" },
+    });
+    expect(() =>
+      assertAllowedAssistantTransport(
+        "chatgpt",
+        "https://notes.example.test/v1/assistant/chatgpt/responses",
+      ),
+    ).not.toThrow();
+    for (const [providerId, url] of [
+      ["codex", "https://notes.example.test/v1/assistant/chatgpt/responses"],
+      ["chatgpt", "https://notes.example.test/v1/vaults"],
+      ["chatgpt", "https://notes.example.test/v1/assistant/chatgpt/relay"],
+      ["chatgpt", "https://evil.example/v1/assistant/chatgpt/responses"],
+    ] as const) {
+      expect(() => assertAllowedAssistantTransport(providerId, url)).toThrow(
+        "La destination de l’assistant n’est pas autorisée.",
+      );
+    }
   });
 });
 

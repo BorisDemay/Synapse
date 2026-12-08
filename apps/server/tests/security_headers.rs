@@ -11,6 +11,7 @@ fn test_router(csrf_origin: &str, enable_hsts: bool) -> axum::Router {
     synapse_server::router_with_settings(RouterSettings {
         allow_public_signup: false,
         blob_store: None,
+        chatgpt_relay: None,
         clock: Arc::new(SystemClock),
         cookie_secure: true,
         csrf_origin: csrf_origin.to_owned(),

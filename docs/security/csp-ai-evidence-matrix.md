@@ -11,7 +11,9 @@
 
 ADR 0008 impose un assistant optionnel dans le client déverrouillé : appel direct
 client vers fournisseur, consentement explicite avant la transmission d’un contexte
-de coffre, credentials chiffrés localement et absence de proxy Synapse. Pour le
+de coffre, credentials chiffrés localement et absence de proxy Synapse (sauf,
+depuis l’ADR 0026, le relais ChatGPT opt-in de l’instance, désactivé par défaut,
+qui passe par `'self'`). Pour le
 flux Codex documenté par l’ADR, `connect-src` doit limiter les destinations à
 `api.openai.com`, `auth.openai.com` et `chatgpt.com` (en plus de `'self'`).
 

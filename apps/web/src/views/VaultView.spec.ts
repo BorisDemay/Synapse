@@ -1949,7 +1949,9 @@ describe("VaultView prompt rapide à l’assistant", () => {
       }),
     );
     expect(newConversation).toHaveBeenCalledWith(noteId);
-    expect(send).toHaveBeenCalledWith("Rédige un plan de journée");
+    expect(send).toHaveBeenCalledWith("Rédige un plan de journée", {
+      announcedRelay: false,
+    });
     expect(prompt.props("open")).toBe(false);
     expect(wrapper.find('[aria-label="Assistant d\'écriture"]').exists()).toBe(
       false,

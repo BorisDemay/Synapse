@@ -423,6 +423,7 @@ async fn signed_in_account() -> (axum::Router, sqlx::PgPool, String, String) {
     let app = synapse_server::router_with_settings(RouterSettings {
         allow_public_signup: true,
         blob_store: None,
+        chatgpt_relay: None,
         clock: Arc::new(SystemClock),
         cookie_secure: false,
         csrf_origin: "https://synapse.local".to_owned(),

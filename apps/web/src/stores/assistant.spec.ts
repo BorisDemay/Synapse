@@ -935,4 +935,171 @@ describe("assistant store", () => {
     expect(body.service_tier).toBe("fast");
     expect(JSON.stringify(body)).not.toContain("chatgpt-access-secret");
   });
+
+  it("routes a ChatGPT session through the instance relay once it is announced", async () => {
+    await unlockVault();
+    const payload = btoa(
+      JSON.stringify({
+        "https://api.openai.com/auth": { chatgpt_account_id: "acct-42" },
+      }),
+    )
+      .replaceAll("+", "-")
+      .replaceAll("/", "_")
+      .replaceAll("=", "");
+    vi.mocked(fetch).mockImplementation(async (url) => {
+      const href = String(url);
+      if (href.includes("deviceauth/usercode")) {
+        return jsonResponse({
+          device_auth_id: "device-1",
+          interval: "0",
+          user_code: "ABCD-EFGH",
+        });
+      }
+      if (href.includes("deviceauth/token")) {
+        return jsonResponse({
+          authorization_code: "auth-code",
+          code_challenge: "challenge",
+          code_verifier: "verifier",
+        });
+      }
+      if (href.includes("oauth/token")) {
+        return jsonResponse({
+          access_token: "chatgpt-access-secret",
+          expires_in: 3600,
+          id_token: `eyJhbGciOiJub25lIn0.${payload}.sig`,
+          refresh_token: "chatgpt-refresh-secret",
+        });
+      }
+      if (href === "https://synapse.local/v1/assistant/chatgpt/relay") {
+        return jsonResponse({ enabled: true });
+      }
+      if (
+        href.startsWith("https://synapse.local/v1/assistant/chatgpt/models")
+      ) {
+        return jsonResponse(chatgptCatalog);
+      }
+      if (href === "https://synapse.local/v1/assistant/chatgpt/responses") {
+        return jsonResponse({ output_text: "Relayé." });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const assistant = useAssistantStore();
+    await assistant.connectWithChatgpt();
+    expect(assistant.chatgptRelayed).toBe(true);
+    expect(assistant.model).toBe("gpt-5.6-sol");
+
+    await assistant.send("Bonjour.");
+    const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+    expect(urls.some((url) => url.includes("chatgpt.com"))).toBe(false);
+    expect(urls).toContain(
+      "https://synapse.local/v1/assistant/chatgpt/responses",
+    );
+    expect(
+      urls.filter(
+        (url) => url === "https://synapse.local/v1/assistant/chatgpt/relay",
+      ),
+    ).toHaveLength(1);
+
+    await assistant.connect(token);
+    expect(assistant.chatgptRelayed).toBe(false);
+
+    await assistant.connectWithChatgpt();
+    expect(assistant.chatgptRelayed).toBe(true);
+    assistant.lockSession();
+    expect(assistant.chatgptRelayed).toBe(false);
+  });
+
+  it("refuses to relay a send whose notice announced a direct transmission", async () => {
+    await unlockVault();
+    const payload = btoa(
+      JSON.stringify({
+        "https://api.openai.com/auth": { chatgpt_account_id: "acct-42" },
+      }),
+    )
+      .replaceAll("+", "-")
+      .replaceAll("/", "_")
+      .replaceAll("=", "");
+    let relayOnline = false;
+    vi.mocked(fetch).mockImplementation(async (url) => {
+      const href = String(url);
+      if (href.includes("deviceauth/usercode")) {
+        return jsonResponse({
+          device_auth_id: "device-1",
+          interval: "0",
+          user_code: "ABCD-EFGH",
+        });
+      }
+      if (href.includes("deviceauth/token")) {
+        return jsonResponse({
+          authorization_code: "auth-code",
+          code_challenge: "challenge",
+          code_verifier: "verifier",
+        });
+      }
+      if (href.includes("oauth/token")) {
+        return jsonResponse({
+          access_token: "chatgpt-access-secret",
+          expires_in: 3600,
+          id_token: `eyJhbGciOiJub25lIn0.${payload}.sig`,
+          refresh_token: "chatgpt-refresh-secret",
+        });
+      }
+      if (href === "https://synapse.local/v1/assistant/chatgpt/relay") {
+        if (!relayOnline) throw new TypeError("offline");
+        return jsonResponse({ enabled: true });
+      }
+      if (href.includes("/codex/models")) {
+        return jsonResponse(chatgptCatalog);
+      }
+      if (href.includes("/responses")) {
+        return jsonResponse({ output_text: "Réponse." });
+      }
+      return jsonResponse({}, 404);
+    });
+
+    const assistant = useAssistantStore();
+    await assistant.connectWithChatgpt();
+    expect(assistant.chatgptRelayed).toBe(false);
+
+    relayOnline = true;
+    const messagesBefore = assistant.messages.length;
+    vi.mocked(fetch).mockClear();
+    await expect(assistant.send("Bonjour.")).rejects.toThrow(
+      "relisez l’avis de transmission",
+    );
+    expect(assistant.chatgptRelayed).toBe(true);
+    const sentUrls = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+    expect(sentUrls.some((url) => url.includes("/responses"))).toBe(false);
+    expect(assistant.messages).toHaveLength(messagesBefore);
+
+    await assistant.send("Bonjour.");
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toContain(
+      "https://synapse.local/v1/assistant/chatgpt/responses",
+    );
+
+    // The notice captured at submit time wins over a detection that finished
+    // while the submission was being prepared.
+    vi.mocked(fetch).mockClear();
+    await expect(
+      assistant.send("Encore.", { announcedRelay: false }),
+    ).rejects.toThrow("relisez l’avis de transmission");
+    expect(
+      vi
+        .mocked(fetch)
+        .mock.calls.some(([url]) => String(url).includes("/responses")),
+    ).toBe(false);
+  });
+
+  it("keeps the direct ChatGPT transport when the instance does not relay", async () => {
+    await unlockVault();
+    stubOpenAi();
+    const assistant = useAssistantStore();
+    await assistant.connect(token);
+    expect(assistant.chatgptRelayed).toBe(false);
+    const urls = vi.mocked(fetch).mock.calls.map(([url]) => String(url));
+    expect(urls.some((url) => url.includes("/v1/assistant/chatgpt/"))).toBe(
+      false,
+    );
+  });
 });

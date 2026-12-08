@@ -45,6 +45,8 @@ remaining cross-document architecture/security review, not another roadmap reset
       boundaries, installation and update instructions. Separate obsolete descriptions
       from intentional limits. Any architecture discrepancy requires an explicit
       reviewed ADR/plan change; this backlog does not approve a wider trust boundary.
+      ADR 0026 is such a reviewed change: an opt-in ChatGPT relay, off by default,
+      for web clients that `chatgpt.com` refuses cross-origin.
       Keep measurements tied to revisions and OS-specific evidence.
 - [ ] **R04 — Validate optional AI providers with live smoke tests.**
       With explicit consent and operator-supplied credentials, test supported

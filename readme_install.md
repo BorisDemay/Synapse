@@ -81,6 +81,13 @@ Pour une vérification locale uniquement, remplacez `.env` par
 explicitement le fixture `test` / `test` et des cookies non Secure pour le
 loopback ; il ne doit jamais être publié.
 
+L’assistant connecté avec un abonnement ChatGPT ne fonctionne pas directement
+depuis le navigateur, car `chatgpt.com` refuse les appels d’une autre origine.
+Pour l’utiliser sur le web, ajoutez `SYNAPSE_CHATGPT_RELAY=true` : l’instance
+relaie alors ces appels. Le jeton ChatGPT et les notes envoyées à l’assistant
+transitent alors en clair par votre serveur (voir ADR 0026). La connexion par
+clé API OpenAI n’a pas besoin du relais.
+
 Démarrer la stack et attendre les contrôles de santé :
 
 ```bash

@@ -7,5 +7,5 @@ default-filter = "all()"
 server-db = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'package(synapse-server) & (binary(account_settings) | binary(auth) | binary(csrf) | binary(health) | binary(migration_concurrency) | binary(sync_conflict) | binary(sync_limits) | binary(sync_pull) | binary(sync_push) | binary(vault_authorization) | binary(websocket))'
+filter = 'package(synapse-server) & (binary(account_settings) | binary(auth) | binary(chatgpt_relay) | binary(csrf) | binary(health) | binary(migration_concurrency) | binary(sync_conflict) | binary(sync_limits) | binary(sync_pull) | binary(sync_push) | binary(vault_authorization) | binary(websocket))'
 test-group = 'server-db'

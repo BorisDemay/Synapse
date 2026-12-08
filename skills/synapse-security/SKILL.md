@@ -24,6 +24,7 @@ Use this skill for any change that crosses a trust boundary: cryptography, authe
 ## Security Contract
 
 - The server is an opaque synchronisation service. It receives ciphertexts, nonces, ciphertext hashes, revisions, operation IDs, cursors, authorization metadata, and encrypted key envelopes only.
+- Single exception: the opt-in ChatGPT relay of ADR 0026, off by default. When an operator enables it, the ChatGPT token and the notes the user linked to the assistant cross server memory for the duration of a request, and never reach PostgreSQL, blobs, logs, metrics or traces. Do not extend this exception to any other feature.
 - Markdown, note names, paths, tags, wikilinks, previews, attachments, search terms, and plaintext hashes remain client-side.
 - A random 256-bit vault key encrypts content with XChaCha20-Poly1305. Derive the wrapping key locally with Argon2id and unique persisted salts. Bind ciphertext to its vault, note, and revision through versioned AAD.
 - Never expose keys or plaintext through debug formatting, errors, URLs, browser persistent state, analytics, metrics, logs, traces, or server APIs.

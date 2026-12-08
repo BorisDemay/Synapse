@@ -69,6 +69,8 @@ impl ServerConfig {
         };
         let allow_public_signup = parse_bool_env("SYNAPSE_ALLOW_PUBLIC_SIGNUP", false)?;
         let cookie_secure = parse_bool_env("SYNAPSE_COOKIE_SECURE", true)?;
+        // Opt-in ChatGPT relay (ADR 0026): only `true` or `false` start the server.
+        parse_bool_env("SYNAPSE_CHATGPT_RELAY", false)?;
         let origin = std::env::var("SYNAPSE_ALLOWED_ORIGIN")
             .unwrap_or_else(|_| "https://synapse.local".to_owned());
         validate_origin(&origin)?;
@@ -139,7 +141,14 @@ pub enum Environment {
 }
 
 fn parse_bool_env(name: &str, default: bool) -> Result<bool, ConfigError> {
-    match std::env::var(name) {
+    parse_bool(std::env::var(name), default)
+}
+
+fn parse_bool(
+    value: Result<String, std::env::VarError>,
+    default: bool,
+) -> Result<bool, ConfigError> {
+    match value {
         Ok(value) if value == "true" => Ok(true),
         Ok(value) if value == "false" => Ok(false),
         Ok(_) => Err(ConfigError::InvalidBoolean),
@@ -192,6 +201,21 @@ fn validate_public_host(host: &str) -> Result<(), ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn boolean_switches_accept_only_true_or_false() {
+        use std::env::VarError;
+        assert_eq!(parse_bool(Err(VarError::NotPresent), false), Ok(false));
+        assert_eq!(parse_bool(Ok("true".to_owned()), false), Ok(true));
+        assert_eq!(parse_bool(Ok("false".to_owned()), true), Ok(false));
+        for invalid in ["yes", "1", "TRUE", " true", ""] {
+            assert_eq!(
+                parse_bool(Ok(invalid.to_owned()), false),
+                Err(ConfigError::InvalidBoolean),
+                "{invalid:?}"
+            );
+        }
+    }
 
     #[test]
     fn origin_validation_rejects_paths_credentials_and_non_web_schemes() {

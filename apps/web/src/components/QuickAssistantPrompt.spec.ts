@@ -28,6 +28,7 @@ function mountPrompt(
     model?: string;
     models?: typeof models;
     open?: boolean;
+    relayed?: boolean;
   } = {},
 ): VueWrapper {
   return mount(QuickAssistantPrompt, {
@@ -39,6 +40,7 @@ function mountPrompt(
       model: options.model ?? "gpt-5.6-sol",
       models: options.models ?? models,
       open: options.open ?? true,
+      relayed: options.relayed ?? false,
     },
   });
 }
@@ -104,6 +106,24 @@ describe("QuickAssistantPrompt", () => {
     await wrapper.setProps({ activeNote: false });
     expect(wrapper.get('[role="note"]').text()).toContain(
       "Aucune note active ne sera transmise comme contexte",
+    );
+  });
+
+  it("nomme le relais de l’instance quand il transporte la note", async () => {
+    wrapper = mountPrompt({ activeNote: true });
+    expect(wrapper.get('[role="note"]').text()).toContain(
+      "sera transmis par cet appareil au fournisseur d’IA configuré",
+    );
+
+    await wrapper.setProps({ relayed: true });
+    const notice = wrapper.get('[role="note"]').text();
+    expect(notice).toContain("texte en clair de la note actuellement ouverte");
+    expect(notice).toContain("relais ChatGPT de votre instance Synapse");
+    expect(notice).not.toContain("par cet appareil");
+
+    await wrapper.setProps({ activeNote: false });
+    expect(wrapper.get('[role="note"]').text()).toContain(
+      "relais ChatGPT de votre instance Synapse",
     );
   });
 

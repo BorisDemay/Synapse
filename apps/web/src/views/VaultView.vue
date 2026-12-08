@@ -80,7 +80,10 @@ import {
   outgoingLinks as noteOutgoingLinks,
 } from "../vault/note-margin";
 import { clearToasts, dismissToast, notify } from "../notifications/toasts";
-import { useAssistantStore } from "../stores/assistant";
+import {
+  ASSISTANT_RELAY_NOTICE_CHANGED,
+  useAssistantStore,
+} from "../stores/assistant";
 import { useAuthStore } from "../stores/auth";
 import {
   useVaultStore,
@@ -791,6 +794,7 @@ async function deliverQuickAssistantPrompt(
   prompt: string,
   context: {
     accountId: string | null;
+    announcedRelay: boolean;
     editingNoteId: string;
     epoch: number;
     noteId: string | null;
@@ -800,7 +804,9 @@ async function deliverQuickAssistantPrompt(
   runId: symbol,
 ) {
   try {
-    const resultNoteId = await assistant.send(prompt);
+    const resultNoteId = await assistant.send(prompt, {
+      announcedRelay: context.announcedRelay,
+    });
     if (!quickAssistantBaseSessionIsCurrent(context)) {
       dismissQuickProgress(pendingToastId);
       return;
@@ -848,7 +854,7 @@ async function deliverQuickAssistantPrompt(
         },
       });
     }
-  } catch {
+  } catch (caught) {
     if (!quickAssistantBaseSessionIsCurrent(context)) {
       dismissQuickProgress(pendingToastId);
       return;
@@ -866,7 +872,10 @@ async function deliverQuickAssistantPrompt(
     quickAssistantToastId = notify({
       kind: "error",
       message:
-        "L’assistant n’a pas pu terminer la demande. Votre contenu local est conservé.",
+        caught instanceof Error &&
+        caught.message === ASSISTANT_RELAY_NOTICE_CHANGED
+          ? caught.message
+          : "L’assistant n’a pas pu terminer la demande. Votre contenu local est conservé.",
     });
   } finally {
     if (quickAssistantRunId === runId) {
@@ -897,6 +906,8 @@ async function submitQuickAssistantPrompt(payload: {
   let handedToDelivery = false;
   const context = {
     accountId: auth.userId,
+    // The notice the user saw when submitting, before any await (ADR 0026).
+    announcedRelay: assistant.chatgptRelayed,
     editingNoteId: noteId.value,
     epoch: vaultViewEpoch,
     noteId:
@@ -2588,6 +2599,7 @@ watch(settingsOpen, (open) => {
         :models="assistant.models"
         :reasoning-effort="assistant.reasoningEffort"
         :reasoning-levels="assistant.reasoningLevels"
+        :relayed="assistant.chatgptRelayed"
         @cancel-chatgpt="assistant.cancelChatgptLogin"
         @connect="connectAssistant"
         @connect-chatgpt="connectChatgpt"
@@ -2669,6 +2681,7 @@ watch(settingsOpen, (open) => {
     :model="assistant.model"
     :models="assistant.models"
     :open="quickAssistantOpen"
+    :relayed="assistant.chatgptRelayed"
     @close="closeQuickAssistant"
     @submit="submitQuickAssistantPrompt"
   />

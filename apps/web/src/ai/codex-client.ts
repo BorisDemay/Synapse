@@ -2,6 +2,8 @@ import {
   CODEX_CHATGPT_RESPONSES_URL,
   CODEX_CLIENT_VERSION,
   chatgptModelsUrl,
+  chatgptRelayModelsUrl,
+  chatgptRelayResponsesUrl,
 } from "./codex-oauth";
 import { assertAllowedAssistantTransport } from "./transport-policy";
 
@@ -15,6 +17,8 @@ export interface CodexChatMessage {
 
 export interface CodexCompleteInput {
   accountId?: string;
+  /** ChatGPT transport only: go through the instance relay (ADR 0026). */
+  chatgptRelay?: boolean;
   /** Persisted provider base URL; Codex Platform remains on Responses. */
   baseUrl?: string;
   /** Fallback model ids when listing is unavailable for the provider. */
@@ -89,6 +93,26 @@ interface CodexOutputItem {
 interface CodexResponseBody {
   output?: CodexOutputItem[];
   output_text?: unknown;
+}
+
+/** Set by the instance relay on refusals of its own (ADR 0026). */
+const RELAY_ERROR_HEADER = "synapse-relay-error";
+
+function relayRefusal(response: Response): Error | undefined {
+  if (!response.headers.get(RELAY_ERROR_HEADER)) return undefined;
+  if (response.status === 401) {
+    return assistantError(
+      "Session Synapse expirée : reconnectez-vous à l’instance.",
+    );
+  }
+  if (response.status === 429) {
+    return assistantError(
+      "Le relais ChatGPT de l’instance est occupé. Réessayez dans un instant.",
+    );
+  }
+  return assistantError(
+    "Le relais ChatGPT de l’instance n’a pas pu transmettre la requête.",
+  );
 }
 
 function assistantError(message: string): Error {
@@ -843,6 +867,8 @@ function parseModelList(body: unknown): CodexModelOption[] {
 
 export async function listCodexModels(input: {
   accountId?: string;
+  /** ChatGPT transport only: go through the instance relay (ADR 0026). */
+  chatgptRelay?: boolean;
   baseUrl?: string;
   defaultModels?: string[];
   providerId?: string;
@@ -851,8 +877,14 @@ export async function listCodexModels(input: {
 }): Promise<CodexModelOption[]> {
   const chatgpt = input.transport === "chatgpt";
   const modelsUrl = input.baseUrl ? `${input.baseUrl}/models` : undefined;
+  const relay = chatgpt && input.chatgptRelay === true;
   const requestUrl =
-    modelsUrl ?? (chatgpt ? chatgptModelsUrl() : CODEX_PLATFORM_MODELS_URL);
+    modelsUrl ??
+    (chatgpt
+      ? relay
+        ? (chatgptRelayModelsUrl() ?? "")
+        : chatgptModelsUrl()
+      : CODEX_PLATFORM_MODELS_URL);
   assertAllowedAssistantTransport(
     chatgpt ? "chatgpt" : (input.providerId ?? "codex"),
     requestUrl,
@@ -874,6 +906,7 @@ export async function listCodexModels(input: {
   } else {
     try {
       response = await fetch(requestUrl, {
+        ...(relay ? { credentials: "same-origin" as const } : {}),
         headers: chatgpt
           ? chatgptHeaders(token, input.accountId, "application/json")
           : { Authorization: `Bearer ${token}` },
@@ -882,6 +915,10 @@ export async function listCodexModels(input: {
     } catch {
       throw assistantError("Impossible de lister les modèles.");
     }
+  }
+  if (relay && response && !response.ok) {
+    const refusal = relayRefusal(response);
+    if (refusal) throw refusal;
   }
   let models: CodexModelOption[] = [];
   if (response?.ok) {
@@ -922,7 +959,9 @@ export async function completeCodexAgent(
   const requestUrl = platformResponses
     ? CODEX_RESPONSES_URL
     : chatgpt
-      ? CODEX_CHATGPT_RESPONSES_URL
+      ? input.chatgptRelay === true
+        ? (chatgptRelayResponsesUrl() ?? "")
+        : CODEX_CHATGPT_RESPONSES_URL
       : `${input.baseUrl}/chat/completions`;
   assertAllowedAssistantTransport(
     chatgpt ? "chatgpt" : (input.providerId ?? "codex"),
@@ -991,6 +1030,9 @@ export async function completeCodexAgent(
   try {
     response = await fetch(requestUrl, {
       body: JSON.stringify(payload),
+      ...(chatgpt && input.chatgptRelay === true
+        ? { credentials: "same-origin" as const }
+        : {}),
       headers,
       method: "POST",
     });
@@ -998,6 +1040,10 @@ export async function completeCodexAgent(
     throw assistantError("Impossible de joindre l’assistant.");
   }
 
+  if (chatgpt && input.chatgptRelay === true && !response.ok) {
+    const refusal = relayRefusal(response);
+    if (refusal) throw refusal;
+  }
   if (response.status === 401 || response.status === 403) {
     throw assistantError("Clé ou jeton refusé par le fournisseur.");
   }

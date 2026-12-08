@@ -1384,6 +1384,7 @@ fn test_settings(
     synapse_server::RouterSettings {
         allow_public_signup: false,
         blob_store: None,
+        chatgpt_relay: None,
         clock: Arc::new(synapse_server::auth::session::SystemClock),
         cookie_secure: true,
         csrf_origin: "https://synapse.local".to_owned(),

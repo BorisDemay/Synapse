@@ -14,6 +14,7 @@ import {
 } from "../ai/codex-client";
 import {
   completeChatgptDeviceLogin,
+  detectChatgptRelay,
   refreshChatgptTokens,
   startChatgptDeviceLogin,
   type ChatgptDeviceSession,
@@ -183,6 +184,10 @@ function toolArguments(call: CodexFunctionCall): {
   };
 }
 
+/** Refusal when the relay is detected after the notice announced a direct send. */
+export const ASSISTANT_RELAY_NOTICE_CHANGED =
+  "Le relais ChatGPT de l’instance vient d’être détecté : relisez l’avis de transmission puis renvoyez.";
+
 export const useAssistantStore = defineStore("assistant", () => {
   const connected = ref(false);
   const busy = ref(false);
@@ -196,6 +201,8 @@ export const useAssistantStore = defineStore("assistant", () => {
   const conversations = ref<AssistantConversation[]>([]);
   const activeConversationId = ref<string | null>(null);
   const deviceLogin = ref<AssistantDeviceLogin | null>(null);
+  /** True once the instance announced its opt-in ChatGPT relay (ADR 0026). */
+  const chatgptRelayed = ref(false);
   let token: string | undefined;
   let refreshToken: string | undefined;
   let accountId: string | undefined;
@@ -210,6 +217,33 @@ export const useAssistantStore = defineStore("assistant", () => {
   let lastModelRefreshAt = 0;
   let lastModelAttemptAt = 0;
   let modelsRefreshInFlight: Promise<void> | undefined;
+  let chatgptRelayCheck: Promise<boolean> | undefined;
+
+  /**
+   * ChatGPT calls go through the instance relay only when it announces itself.
+   * A positive answer is kept until the session locks; a negative one is
+   * checked again, so a transient failure does not stick.
+   */
+  async function chatgptRelayEnabled(): Promise<boolean> {
+    if (authKind !== "chatgpt") {
+      chatgptRelayed.value = false;
+      return false;
+    }
+    const generation = sessionGeneration;
+    const check = chatgptRelayCheck ?? detectChatgptRelay();
+    chatgptRelayCheck = check;
+    const relayed = await check;
+    // A lock or a new connection during the check makes its answer stale.
+    if (generation !== sessionGeneration) return false;
+    if (!relayed && chatgptRelayCheck === check) chatgptRelayCheck = undefined;
+    chatgptRelayed.value = relayed;
+    return relayed;
+  }
+
+  function forgetChatgptRelay() {
+    chatgptRelayCheck = undefined;
+    chatgptRelayed.value = false;
+  }
 
   const attachments = computed<AssistantAttachment[]>(() => {
     const vault = useVaultStore();
@@ -374,6 +408,7 @@ export const useAssistantStore = defineStore("assistant", () => {
 
   function lockSession() {
     sessionGeneration++;
+    forgetChatgptRelay();
     activeSendId = undefined;
     chatgptAbort?.abort();
     chatgptAbort = undefined;
@@ -528,8 +563,11 @@ export const useAssistantStore = defineStore("assistant", () => {
           await persistCurrentCredential();
           if (!isCurrent()) return;
         }
+        const chatgptRelay = await chatgptRelayEnabled();
+        if (!isCurrent()) return;
         const catalog = await listCodexModels({
           accountId: requestAccountId,
+          chatgptRelay,
           baseUrl: providerBaseUrl || undefined,
           defaultModels: findAssistantProvider(requestProvider)?.defaultModels,
           providerId: requestProvider,
@@ -632,6 +670,7 @@ export const useAssistantStore = defineStore("assistant", () => {
       throw new Error("URL de l’API manquante pour ce fournisseur.");
     }
     sessionGeneration++;
+    forgetChatgptRelay();
     modelsRefreshInFlight = undefined;
     lastModelRefreshAt = 0;
     lastModelAttemptAt = 0;
@@ -662,6 +701,7 @@ export const useAssistantStore = defineStore("assistant", () => {
       window.open(session.verificationUrl, "_blank", "noopener,noreferrer");
       const tokens = await completeChatgptDeviceLogin(session, { signal });
       sessionGeneration++;
+      forgetChatgptRelay();
       modelsRefreshInFlight = undefined;
       lastModelRefreshAt = 0;
       lastModelAttemptAt = 0;
@@ -813,7 +853,16 @@ Tu exécutes le modèle ${modelId}, fourni par ${providerLabel}. Si on te demand
     }
   }
 
-  async function send(prompt: string): Promise<string> {
+  /**
+   * `announcedRelay` is the transmission notice the user saw when submitting
+   * (ADR 0026). Callers that await before sending must capture it at submit
+   * time; by default it is read synchronously on entry.
+   */
+  async function send(
+    prompt: string,
+    options: { announcedRelay?: boolean } = {},
+  ): Promise<string> {
+    const announcedRelay = options.announcedRelay ?? chatgptRelayed.value;
     const trimmed = prompt.trim();
     if (!trimmed) throw new Error("Message vide.");
     if (!token) throw new Error("Connectez l’assistant pour écrire.");
@@ -848,6 +897,14 @@ Tu exécutes le modèle ${modelId}, fourni par ${providerLabel}. Si on te demand
         await persistCurrentCredential();
         assertSendSessionCurrent(session);
       }
+      // The transmission notice shown before submission must match the
+      // transport actually used (ADR 0026): never relay a note the user was
+      // told would leave from this device.
+      const chatgptRelay = await chatgptRelayEnabled();
+      assertSendSessionCurrent(session);
+      if (chatgptRelay && !announcedRelay) {
+        throw new Error(ASSISTANT_RELAY_NOTICE_CHANGED);
+      }
       ensureCurrentConversation();
       messages.value = [
         ...messages.value,
@@ -859,6 +916,7 @@ Tu exécutes le modèle ${modelId}, fourni par ${providerLabel}. Si on te demand
       const requestToken = token;
       const response = await completeCodexAgent({
         accountId,
+        chatgptRelay,
         baseUrl: providerBaseUrl || undefined,
         instructions: assistantInstructions(),
         messages: messages.value.map((message) => ({
@@ -929,6 +987,7 @@ Tu exécutes le modèle ${modelId}, fourni par ${providerLabel}. Si on te demand
     attachments,
     busy,
     cancelChatgptLogin,
+    chatgptRelayed,
     connect,
     connectWithChatgpt,
     connected,

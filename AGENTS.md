@@ -38,6 +38,7 @@
 ## Invariants de sécurité
 
 - Aucun contenu de coffre en clair — note, titre, chemin, tag, lien, extrait ou pièce jointe — ne doit atteindre le serveur, PostgreSQL, le stockage de blobs, les logs, les métriques ou les traces.
+  Seule exception : le relais ChatGPT de l’ADR 0026, désactivé par défaut. Quand l’opérateur l’active, le jeton ChatGPT et les notes explicitement liées à l’assistant traversent la mémoire du serveur le temps de la requête, sans jamais atteindre PostgreSQL, les blobs, les logs, les métriques ni les traces. Cette exception ne s’étend à aucune autre fonctionnalité.
 - Les clients chiffrent les contenus avec la clé de coffre ; le serveur stocke et réplique seulement des ciphertexts, des nonces, des empreintes de ciphertext, des révisions et des enveloppes de clés.
 - La clé de coffre et les secrets de déchiffrement ne vont jamais dans `localStorage`, URL, logs, erreurs, télémétrie, Pinia persisté ou API serveur.
 - Ne pas implémenter de cryptographie maison. Utiliser des primitives éprouvées et les encapsuler derrière `crates/synapse-crypto/`.

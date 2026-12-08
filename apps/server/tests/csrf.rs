@@ -27,6 +27,7 @@ async fn cookie_authenticated_mutations_require_the_allowlisted_origin() {
     let app = synapse_server::router_with_settings(RouterSettings {
         allow_public_signup: true,
         blob_store: None,
+        chatgpt_relay: None,
         clock: Arc::new(SystemClock),
         cookie_secure: false,
         csrf_origin: "https://synapse.local".to_owned(),

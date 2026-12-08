@@ -105,6 +105,7 @@ pub struct AppState {
     pub(crate) public_origin: String,
     pub(crate) notifications: http::ws::NotificationHub,
     pub(crate) websocket_heartbeat_interval: Duration,
+    pub(crate) chatgpt_relay: Option<Arc<http::assistant_relay::ChatgptRelay>>,
 }
 
 pub fn router(pool: Option<PgPool>) -> Router {
@@ -164,6 +165,7 @@ fn router_with_clock_and_blob_store_and_heartbeat(
                 Ok("true")
             ),
             blob_store,
+            chatgpt_relay: http::assistant_relay::ChatgptRelayConfig::from_env(),
             clock,
             cookie_secure: !matches!(
                 std::env::var("SYNAPSE_COOKIE_SECURE").as_deref(),
@@ -184,6 +186,8 @@ fn router_with_clock_and_blob_store_and_heartbeat(
 pub struct RouterSettings {
     pub allow_public_signup: bool,
     pub blob_store: Option<Arc<dyn blob::BlobStore>>,
+    /// Opt-in ChatGPT relay (ADR 0026); `None` mounts no relay route.
+    pub chatgpt_relay: Option<http::assistant_relay::ChatgptRelayConfig>,
     pub clock: Arc<dyn auth::session::Clock>,
     pub cookie_secure: bool,
     pub csrf_origin: String,
@@ -215,6 +219,10 @@ fn router_with_settings_and_heartbeat(
         public_origin: settings.public_origin,
         notifications: http::ws::NotificationHub::new(),
         websocket_heartbeat_interval,
+        chatgpt_relay: settings
+            .chatgpt_relay
+            .as_ref()
+            .map(|config| Arc::new(http::assistant_relay::ChatgptRelay::new(config))),
     };
 
     let trusted_proxies = configured_trusted_proxies();
@@ -243,6 +251,26 @@ fn router_with_settings_and_heartbeat(
         .route("/signup", get(http::auth::signup_status))
         .merge(credential_routes)
         .merge(account_routes);
+
+    let relay_routes = if state.chatgpt_relay.is_some() {
+        Router::new()
+            .route(
+                "/v1/assistant/chatgpt/relay",
+                get(http::assistant_relay::status),
+            )
+            .route(
+                "/v1/assistant/chatgpt/models",
+                get(http::assistant_relay::models),
+            )
+            .route(
+                "/v1/assistant/chatgpt/responses",
+                // The handler reads its body itself, after its checks and
+                // within MAX_REQUEST_BYTES; see assistant_relay::responses.
+                post(http::assistant_relay::responses),
+            )
+    } else {
+        Router::new()
+    };
 
     Router::new()
         .route("/health/live", get(http::health::live))
@@ -279,6 +307,7 @@ fn router_with_settings_and_heartbeat(
                 .layer(DefaultBodyLimit::max(http::sync::MAX_REQUEST_BYTES)),
         )
         .nest("/auth", auth_routes)
+        .merge(relay_routes)
         .layer(axum::middleware::from_fn(telemetry::request_id_middleware))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

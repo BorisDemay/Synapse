@@ -3,6 +3,7 @@
 - Statut : accepté
 - Date : 2026-10-04
 - Complète : ADR 0008
+- Amendé par : ADR 0026 (relais ChatGPT optionnel de l’instance)
 - Références : `docs/security/csp-ai-evidence-matrix.md`,
   `docs/security/hardening.md`
 

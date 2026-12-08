@@ -54,6 +54,16 @@ Le jeton d’assistant n’est jamais en `localStorage` : il est enveloppé avec
 clé de coffre. La connexion par abonnement utilise le code d’appareil
 officiel Codex ; elle n’ouvre pas d’iframe ChatGPT.
 
+`chatgpt.com` refuse les appels cross-origin du navigateur. Un opérateur peut
+activer le relais ChatGPT de l’instance avec `SYNAPSE_CHATGPT_RELAY=true`
+(désactivé par défaut, ADR 0026). Le client web l’utilise alors pour
+l’abonnement ChatGPT uniquement, sur sa propre origine. Le relais exige une
+session Synapse, ne joint que deux routes fixes de `chatgpt.com`, filtre les
+en-têtes transmis et ne stocke ni ne journalise rien. En contrepartie, le
+jeton ChatGPT et les notes liées à l’assistant traversent en clair la mémoire
+du serveur et le reverse proxy : n’activez le relais que sur une instance dont
+vous êtes l’opérateur ou qui a votre confiance.
+
 ## Desktop Tauri
 
 Capabilities limitées à `core:default` et aux commandes fenêtre nécessaires
@@ -68,7 +78,8 @@ jamais réutilisée sur un autre serveur. Les anciens fichiers sans origine
 exigent une nouvelle connexion. La déconnexion efface ce fichier.
 CSP fenêtre : `default-src 'self'` avec
 styles/images locaux et `connect-src` OpenAI/ChatGPT pour l’assistant Codex
-optionnel (jamais le serveur Synapse).
+optionnel (jamais le serveur Synapse : le desktop n’utilise pas le relais
+ChatGPT de l’ADR 0026).
 
 Le sélecteur natif de dossier et la réplique utilisent des commandes fermées.
 La réplique conserve un manifeste de propriété et un journal d’écriture ; elle

@@ -349,11 +349,14 @@ limits and earlier Rust/k6 benchmarks:
   keeps its variants and blocks the relevant operation until resolution in the
   unlocked client.
 - No vault content in plaintext reaches the server; the decryption passphrase
-  stays local.
+  stays local. Single exception: the opt-in ChatGPT relay (ADR 0026), off by
+  default, carries the ChatGPT token and the notes linked to the assistant
+  through server memory only, never PostgreSQL, blobs, logs or metrics.
 - No mandatory SaaS, no remote telemetry. An optional AI assistant chat can run from
   the unlocked client with a user-provided key; the linked notes then go to
   the chosen AI provider (OpenAI, GLM, DeepSeek, Mistral, OpenRouter or a
-  custom OpenAI-compatible endpoint), never to the Synapse server (ADR 0008).
+  custom OpenAI-compatible endpoint), never to the Synapse server (ADR 0008),
+  unless the operator enabled the ChatGPT relay (ADR 0026).
   CI does not validate a live AI provider call.
 - CycloneDX SBOM: `just sbom` writes under `target/sbom/` (not versioned).
 - The web and desktop builds share one update coordinator. The web offers an
@@ -399,8 +402,9 @@ as unfinished features.
 - Binary or protocol compatibility with Obsidian Sync.
 - A plugin marketplace before the security model is stabilized.
 - Mandatory artificial intelligence, or relaying notes in plaintext through the
-  Synapse server. An optional AI assistant chat can run from the unlocked client with
-  the user's key (ADR 0008).
+  Synapse server by default. An optional AI assistant chat can run from the
+  unlocked client with the user's key (ADR 0008); an operator may opt in to the
+  ChatGPT relay (ADR 0026).
 - A mandatory dependency on a proprietary cloud service.
 
 ## Chosen stack — Vue.js, Rust and open source

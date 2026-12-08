@@ -1,6 +1,6 @@
 # ADR 0008 — Assistant Codex optionnel, exclusivement côté client
 
-- Statut : accepté
+- Statut : accepté, amendé par ADR 0026 (relais ChatGPT optionnel de l’instance)
 - Date : 2026-08-16
 
 ## Contexte

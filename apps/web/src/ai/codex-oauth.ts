@@ -15,6 +15,61 @@ export function chatgptModelsUrl(): string {
   return `${CODEX_CHATGPT_MODELS_URL}?client_version=${encodeURIComponent(CODEX_CLIENT_VERSION)}`;
 }
 
+/**
+ * Opt-in ChatGPT relay of the Synapse instance (ADR 0026). `chatgpt.com`
+ * refuses cross-origin browser calls; an operator may let the instance relay
+ * them. These paths are same-origin with the web client.
+ */
+export const CHATGPT_RELAY_STATUS_PATH = "/v1/assistant/chatgpt/relay";
+export const CHATGPT_RELAY_MODELS_PATH = "/v1/assistant/chatgpt/models";
+export const CHATGPT_RELAY_RESPONSES_PATH = "/v1/assistant/chatgpt/responses";
+
+/** The web client's own origin, when it is an http(s) page. */
+export function chatgptRelayOrigin(): string | undefined {
+  const origin = globalThis.window?.location?.origin;
+  return typeof origin === "string" && /^https?:\/\/[^/]+$/u.test(origin)
+    ? origin
+    : undefined;
+}
+
+export function chatgptRelayModelsUrl(): string | undefined {
+  const origin = chatgptRelayOrigin();
+  return origin
+    ? `${origin}${CHATGPT_RELAY_MODELS_PATH}?client_version=${encodeURIComponent(CODEX_CLIENT_VERSION)}`
+    : undefined;
+}
+
+export function chatgptRelayResponsesUrl(): string | undefined {
+  const origin = chatgptRelayOrigin();
+  return origin ? `${origin}${CHATGPT_RELAY_RESPONSES_PATH}` : undefined;
+}
+
+/**
+ * True only when the instance explicitly announces its ChatGPT relay to this
+ * signed-in client. Anything else (relay off, desktop shell, offline, an HTML
+ * fallback page) keeps the direct transport.
+ */
+export async function detectChatgptRelay(): Promise<boolean> {
+  const origin = chatgptRelayOrigin();
+  if (!origin) return false;
+  try {
+    const response = await fetch(`${origin}${CHATGPT_RELAY_STATUS_PATH}`, {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+      method: "GET",
+    });
+    if (!response.ok) return false;
+    const body: unknown = await response.json();
+    return (
+      typeof body === "object" &&
+      body !== null &&
+      (body as { enabled?: unknown }).enabled === true
+    );
+  } catch {
+    return false;
+  }
+}
+
 const USERCODE_URL = `${CODEX_OAUTH_ISSUER}/api/accounts/deviceauth/usercode`;
 const DEVICE_TOKEN_URL = `${CODEX_OAUTH_ISSUER}/api/accounts/deviceauth/token`;
 const OAUTH_TOKEN_URL = `${CODEX_OAUTH_ISSUER}/oauth/token`;

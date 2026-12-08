@@ -46,6 +46,8 @@ const props = defineProps<{
   providers?: AiChatProviderOption[];
   reasoningEffort?: string;
   reasoningLevels?: AiChatReasoningLevel[];
+  /** ChatGPT calls go through the instance relay (ADR 0026). */
+  relayed?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -231,8 +233,14 @@ function submitPrompt() {
 
     <p class="ai-chat-notice" role="note">
       <span class="ai-chat-notice-icon" aria-hidden="true">🔒</span>
-      Les notes liées quittent cet appareil vers le fournisseur IA choisi. Elles
-      n’empruntent jamais le serveur Synapse.
+      <template v-if="relayed">
+        Les notes liées passent en clair par le relais ChatGPT de votre instance
+        Synapse avant d’atteindre le fournisseur IA choisi.
+      </template>
+      <template v-else>
+        Les notes liées quittent cet appareil vers le fournisseur IA choisi.
+        Elles n’empruntent jamais le serveur Synapse.
+      </template>
     </p>
 
     <div v-if="!connected" class="ai-chat-connect">
