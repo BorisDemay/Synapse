@@ -481,9 +481,25 @@ function parseResponsesSse(raw: string): CodexAgentResponse {
       ) {
         throw assistantError("L’assistant n’a pas pu répondre.");
       }
-      extractFunctionCalls(
-        outputItems({ output: [event.item as CodexOutputItem] }),
-      );
+      const added = event.item as CodexOutputItem & { status?: unknown };
+      if (
+        added.type === "function_call" &&
+        added.status === "in_progress" &&
+        added.arguments === ""
+      ) {
+        // ChatGPT announces a tool call before streaming its arguments; the
+        // done events carry them. Only the identity is checked here.
+        if (
+          typeof added.call_id !== "string" ||
+          !added.call_id.trim() ||
+          typeof added.name !== "string" ||
+          !added.name.trim()
+        ) {
+          throw assistantError("L’assistant n’a pas pu répondre.");
+        }
+      } else {
+        extractFunctionCalls(outputItems({ output: [added] }));
+      }
     }
     if (event.type === "response.output_item.done") {
       if (
@@ -829,6 +845,7 @@ function parseModelList(body: unknown): CodexModelOption[] {
     };
     if (
       record.visibility === "none" ||
+      record.visibility === "hide" ||
       !supportsCatalogVersion(record.minimal_client_version)
     ) {
       continue;

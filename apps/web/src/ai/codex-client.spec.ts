@@ -1893,6 +1893,180 @@ describe("completeCodexChat", () => {
     expect(serialized).not.toContain(providerText);
   });
 
+  it("accepts the in-progress function call announcement of a real ChatGPT stream", async () => {
+    const item = {
+      call_id: "call_187d",
+      id: "fc_05df",
+      name: "create_note",
+      type: "function_call",
+    };
+    const args = '{"markdown":"# Courses\\n\\n- Pain"}';
+    const events = [
+      {
+        response: { id: "resp_1", status: "in_progress" },
+        type: "response.created",
+      },
+      {
+        item: { ...item, arguments: "", status: "in_progress" },
+        output_index: 0,
+        type: "response.output_item.added",
+      },
+      {
+        delta: '{"markdown":',
+        item_id: item.id,
+        output_index: 0,
+        type: "response.function_call_arguments.delta",
+      },
+      {
+        arguments: args,
+        item_id: item.id,
+        output_index: 0,
+        type: "response.function_call_arguments.done",
+      },
+      {
+        item: { ...item, arguments: args, status: "completed" },
+        output_index: 0,
+        type: "response.output_item.done",
+      },
+      {
+        response: {
+          output: [{ ...item, arguments: args, status: "completed" }],
+          status: "completed",
+        },
+        type: "response.completed",
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(
+          new Response(
+            events
+              .map(
+                (event) =>
+                  `event: ${event.type}\ndata: ${JSON.stringify(event)}`,
+              )
+              .join("\n\n"),
+            { headers: { "content-type": "text/event-stream" }, status: 200 },
+          ),
+        ),
+    );
+
+    await expect(
+      completeCodexAgent({
+        instructions: "Utilise un outil local.",
+        messages: [{ content: "Crée une note.", role: "user" }],
+        model: "gpt-6-luna",
+        token,
+        toolChoice: "auto",
+        tools: [
+          {
+            description: "Crée une note.",
+            name: "create_note",
+            parameters: {
+              additionalProperties: false,
+              properties: { markdown: { type: "string" } },
+              required: ["markdown"],
+              type: "object",
+            },
+          },
+        ],
+        transport: "chatgpt",
+      }),
+    ).resolves.toEqual({
+      functionCalls: [
+        { arguments: args, callId: "call_187d", name: "create_note" },
+      ],
+      text: "",
+    });
+  });
+
+  it.each([
+    { label: "without a call id", patch: { call_id: undefined } },
+    { label: "with a blank call id", patch: { call_id: " " } },
+    { label: "without a name", patch: { name: "" } },
+  ])(
+    "rejects an announced function call $label even when the stream later completes it",
+    async ({ patch }) => {
+      const item = {
+        call_id: "call_1",
+        id: "fc_1",
+        name: "create_note",
+        type: "function_call",
+      };
+      const args = '{"markdown":"# Note"}';
+      const events = [
+        {
+          item: { ...item, arguments: "", status: "in_progress", ...patch },
+          output_index: 0,
+          type: "response.output_item.added",
+        },
+        {
+          arguments: args,
+          item_id: item.id,
+          output_index: 0,
+          type: "response.function_call_arguments.done",
+        },
+        {
+          item: { ...item, arguments: args, status: "completed" },
+          output_index: 0,
+          type: "response.output_item.done",
+        },
+        {
+          response: {
+            output: [{ ...item, arguments: args, status: "completed" }],
+            status: "completed",
+          },
+          type: "response.completed",
+        },
+      ];
+      vi.stubGlobal(
+        "fetch",
+        vi
+          .fn()
+          .mockResolvedValue(
+            new Response(
+              events
+                .map((event) => `data: ${JSON.stringify(event)}`)
+                .join("\n\n"),
+              { headers: { "content-type": "text/event-stream" }, status: 200 },
+            ),
+          ),
+      );
+      let response: Awaited<ReturnType<typeof completeCodexAgent>> | undefined;
+      const error = await completeCodexAgent({
+        instructions: "x",
+        messages: [{ content: "Crée une note.", role: "user" }],
+        model: "gpt-6-luna",
+        token,
+        tools: [
+          {
+            description: "Crée une note.",
+            name: "create_note",
+            parameters: {
+              additionalProperties: false,
+              properties: { markdown: { type: "string" } },
+              required: ["markdown"],
+              type: "object",
+            },
+          },
+        ],
+        transport: "chatgpt",
+      })
+        .then((result) => {
+          response = result;
+          return undefined;
+        })
+        .catch((reason: unknown) => reason);
+
+      expect(response).toBeUndefined();
+      expect(error).toMatchObject({
+        message: "L’assistant n’a pas pu répondre.",
+      });
+    },
+  );
+
   it("rejects a malformed added SSE function call before returning a local tool call without exposing its fixture", async () => {
     const providerFixture = "fixture-added-function-call";
     const malformedFunctionCall = {
@@ -2681,7 +2855,9 @@ describe("completeCodexChat", () => {
   it("advertises a Codex client version eligible for the current GPT-6 catalog", () => {
     const [major, minor] = CODEX_CLIENT_VERSION.split(".").map(Number);
     expect(major).toBe(0);
-    expect(minor).toBeGreaterThanOrEqual(155);
+    // GPT-6.2 models require client 0.166.0; an older version gets an
+    // outdated catalog.
+    expect(minor).toBeGreaterThanOrEqual(166);
   });
 
   it("lists ChatGPT Codex models without sending notes", async () => {
@@ -2728,6 +2904,11 @@ describe("completeCodexChat", () => {
                 display_name: "Hidden engine",
                 slug: "internal-engine",
                 visibility: "none",
+              },
+              {
+                display_name: "Codex Auto Review",
+                slug: "codex-auto-review",
+                visibility: "hide",
               },
             ],
           }),
@@ -2795,13 +2976,13 @@ describe("completeCodexChat", () => {
                 visibility: "list",
               },
               {
-                slug: "gpt-6-sol",
-                minimal_client_version: "0.155.0",
+                slug: "gpt-6.2-sol",
+                minimal_client_version: "0.166.0",
                 visibility: "list",
               },
               {
                 slug: "future-model",
-                minimal_client_version: "0.156.0",
+                minimal_client_version: "0.167.0",
                 visibility: "list",
               },
             ],
@@ -2814,7 +2995,7 @@ describe("completeCodexChat", () => {
     const models = await listCodexModels({ token, transport: "chatgpt" });
     expect(models.map((model) => model.id).sort()).toEqual([
       "gpt-6-astra",
-      "gpt-6-sol",
+      "gpt-6.2-sol",
     ]);
   });
 
