@@ -1284,10 +1284,25 @@ async function logout() {
     !(await save(content.value))
   )
     return;
+  let failure: "local" | "server" | null = null;
   try {
     await auth.logout();
-  } finally {
-    await router.replace("/login");
+  } catch (error) {
+    failure =
+      error instanceof Error && error.message === "Local sign-out incomplete"
+        ? "local"
+        : "server";
+  }
+  await router.replace("/login");
+  // Leaving this view clears its toasts: warn only once the login page shows.
+  if (failure) {
+    notify({
+      kind: "error",
+      message:
+        failure === "local"
+          ? "Déconnexion incomplète : cet appareil n’a pas pu effacer toutes ses données de session. Rechargez l’application puis déconnectez-vous de nouveau."
+          : "Déconnexion incomplète : la session n’a peut-être pas été fermée sur le serveur. Reconnectez-vous, puis révoquez les autres sessions dans les paramètres.",
+    });
   }
 }
 

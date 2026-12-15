@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import * as offlineCache from "../offline/cache";
 import { rememberSessionUser, resetOfflineDbHandle } from "../offline/cache";
 import { useAuthStore } from "./auth";
 import { useVaultStore } from "./vault";
@@ -192,6 +193,50 @@ describe("auth store", () => {
     expect(auth.isAuthenticated).toBe(true);
   });
 
+  it("forgets the offline session marker once the server rejects the session", async () => {
+    const userId = "0198e5de-1111-7222-8333-444455556666";
+    await rememberSessionUser(userId);
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockRejectedValueOnce(new TypeError("offline"));
+
+    const auth = useAuthStore();
+    await expect(auth.restoreSession()).resolves.toBe(false);
+    await expect(auth.restoreSession()).resolves.toBe(false);
+    expect(auth.isAuthenticated).toBe(false);
+    expect(auth.isOfflineSession).toBe(false);
+  });
+
+  it("stays signed out after a rejected session even if the marker cannot be cleared", async () => {
+    await rememberSessionUser("0198e5de-1111-7222-8333-444455556666");
+    const failure = vi
+      .spyOn(offlineCache, "clearRememberedSession")
+      .mockRejectedValueOnce(new Error("IndexedDB unavailable"));
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 401 }));
+
+    const auth = useAuthStore();
+    await expect(auth.restoreSession()).resolves.toBe(false);
+    expect(failure).toHaveBeenCalledOnce();
+    expect(auth.isAuthenticated).toBe(false);
+    expect(auth.isOfflineSession).toBe(false);
+    expect(auth.userId).toBeNull();
+    failure.mockRestore();
+  });
+
+  it("keeps the offline session marker when the instance is only failing", async () => {
+    const userId = "0198e5de-1111-7222-8333-444455556666";
+    await rememberSessionUser(userId);
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockRejectedValueOnce(new TypeError("offline"));
+
+    const auth = useAuthStore();
+    await expect(auth.restoreSession()).resolves.toBe(false);
+    await expect(auth.restoreSession()).resolves.toBe(true);
+    expect(auth.isOfflineSession).toBe(true);
+    expect(auth.userId).toBe(userId);
+  });
+
   it("sends cookie-authenticated mutations with browser CSRF origin protection", async () => {
     vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 204 }));
 
@@ -204,6 +249,31 @@ describe("auth store", () => {
       headers: { Origin: "https://synapse.local" },
       method: "POST",
     });
+    expect(auth.isAuthenticated).toBe(false);
+  });
+
+  it("still signs out of the server when local session cleanup fails", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 204 }));
+    const failure = vi
+      .spyOn(offlineCache, "clearRememberedSession")
+      .mockRejectedValueOnce(new Error("IndexedDB unavailable"));
+    const auth = useAuthStore();
+    auth.isAuthenticated = true;
+    auth.userId = "0198e5de-1111-7222-8333-444455556666";
+
+    await expect(auth.logout()).rejects.toThrow("Local sign-out incomplete");
+
+    expect(fetch).toHaveBeenCalledWith("/auth/logout", expect.anything());
+    expect(auth.isAuthenticated).toBe(false);
+    failure.mockRestore();
+  });
+
+  it("treats a logout answered with 401 as already signed out", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response(null, { status: 401 }));
+    const auth = useAuthStore();
+    auth.isAuthenticated = true;
+
+    await expect(auth.logout()).resolves.toBeUndefined();
     expect(auth.isAuthenticated).toBe(false);
   });
 

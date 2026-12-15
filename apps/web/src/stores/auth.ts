@@ -107,6 +107,12 @@ export const useAuthStore = defineStore("auth", {
           credentials: "include",
         });
         if (!response.ok) {
+          if (response.status === 401) {
+            // The server rejected the session (revoked or expired): a later
+            // offline start must not resume it from the local marker. A failed
+            // deletion must not reach the offline fallback below either.
+            await clearRememberedSession().catch(() => undefined);
+          }
           this.isAuthenticated = false;
           this.isOfflineSession = false;
           this.userId = null;
@@ -241,15 +247,26 @@ export const useAuthStore = defineStore("auth", {
       this.email = null;
       this.isAdmin = false;
       this.storageHealth = null;
-      if (userId) await clearUserUnlockMaterial(userId);
-      await clearRememberedSession();
-      if (local) return;
-      const response = await fetch("/auth/logout", {
-        credentials: "include",
-        headers: csrfHeaders(),
-        method: "POST",
-      });
-      if (!response.ok) throw new Error("Logout failed");
+      // A local cleanup failure must not skip the server revocation, which
+      // also makes the native shells forget their remembered session.
+      const cleanup = await Promise.allSettled([
+        userId ? clearUserUnlockMaterial(userId) : Promise.resolve(),
+        clearRememberedSession(),
+      ]);
+      if (!local) {
+        const response = await fetch("/auth/logout", {
+          credentials: "include",
+          headers: csrfHeaders(),
+          method: "POST",
+        });
+        // 401: the server already holds the session for gone.
+        if (!response.ok && response.status !== 401) {
+          throw new Error("Logout failed");
+        }
+      }
+      if (cleanup.some((result) => result.status === "rejected")) {
+        throw new Error("Local sign-out incomplete");
+      }
     },
     async changePassword(currentPassword: string, newPassword: string) {
       const response = await fetch("/auth/password", {

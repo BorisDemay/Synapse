@@ -162,6 +162,63 @@ impl TransportPolicy {
     }
 }
 
+/// Which session cookie a request presents.
+#[derive(Clone, Copy)]
+enum Credentials<'a> {
+    /// The current session; a `Set-Cookie` in the response replaces it.
+    Current,
+    /// A session token captured once for a whole bridge request, so the 401
+    /// handling forgets exactly the token that was sent. A `Set-Cookie` in
+    /// the response still replaces it.
+    Session(Option<&'a str>),
+    /// A session already forgotten locally (logout). The response cannot
+    /// install a new one.
+    Forgotten(Option<&'a str>),
+}
+
+/// One bridge request: every relay inside it presents the same session.
+#[derive(Clone, Copy)]
+struct Call<'a> {
+    client: &'a InstanceClient,
+    credentials: Credentials<'a>,
+}
+
+impl Call<'_> {
+    async fn relay(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&[u8]>,
+        json: bool,
+        csrf: bool,
+    ) -> Result<SynapseResponse, String> {
+        self.client
+            .relay_with(method, path, body, json, csrf, self.credentials)
+            .await
+    }
+
+    async fn relay_json<T: Serialize>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: &T,
+        csrf: bool,
+    ) -> Result<SynapseResponse, String> {
+        let bytes = serde_json::to_vec(body).map_err(|_| "unable to encode request".to_owned())?;
+        self.relay(method, path, Some(&bytes), true, csrf).await
+    }
+}
+
+/// Serializes every read-modify-write of remembered session files, so two
+/// clients of the same origin cannot interleave a check and a removal.
+static SESSION_FILES: Mutex<()> = Mutex::new(());
+
+fn session_files() -> std::sync::MutexGuard<'static, ()> {
+    SESSION_FILES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub struct InstanceClient {
     client: reqwest::Client,
     base: Url,
@@ -197,7 +254,7 @@ impl InstanceClient {
         let store = store.map(|path| {
             // Legacy unbound tokens are never reused. Each origin owns its file,
             // so a delayed response from another instance cannot erase it.
-            forget_remembered_session(Some(&path));
+            let _ = forget_remembered_session(Some(&path));
             path.with_extension(format!(
                 "{}.json",
                 synapse_core::ContentHash::from_bytes(origin.as_bytes())
@@ -236,7 +293,57 @@ impl InstanceClient {
         if let Ok(mut session) = self.session.lock() {
             *session = None;
         }
-        forget_remembered_session(self.session_store.as_deref());
+        let _files = session_files();
+        let _ = forget_remembered_session(self.session_store.as_deref());
+    }
+
+    /// Forget the session in memory and on disk, returning the token so a
+    /// last request (logout) can still present it, and whether the remembered
+    /// copy is really gone.
+    fn take_session(&self) -> (Option<String>, std::io::Result<()>) {
+        // Hold the memory lock across the file update, and leave a file that
+        // a concurrent sign-in already rewrote with another session.
+        let mut session = self
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let token = session.take();
+        let _files = session_files();
+        let origin = self.base.origin().ascii_serialization();
+        let forgotten = match self.session_store.as_deref() {
+            Some(path) => match load_remembered_session(path, &origin) {
+                Some(stored) if Some(stored.as_str()) != token.as_deref() => Ok(()),
+                _ => forget_remembered_session(Some(path)),
+            },
+            None => Ok(()),
+        };
+        drop(session);
+        (token, forgotten)
+    }
+
+    fn current_token(&self) -> Option<String> {
+        self.session.lock().ok().and_then(|session| session.clone())
+    }
+
+    /// Forget the session only if it is still `token`: a late 401 from an
+    /// older request must not erase a session opened in the meantime.
+    fn forget_session_if(&self, token: &str) {
+        let Ok(mut session) = self.session.lock() else {
+            return;
+        };
+        if session.as_deref() != Some(token) {
+            return;
+        }
+        *session = None;
+        // Another client of the same origin may have remembered a newer
+        // session in the same file since; only remove the rejected one.
+        let origin = self.base.origin().ascii_serialization();
+        let _files = session_files();
+        if let Some(path) = self.session_store.as_deref()
+            && load_remembered_session(path, &origin).as_deref() == Some(token)
+        {
+            let _ = forget_remembered_session(Some(path));
+        }
     }
 
     fn persist_current_session(&self) {
@@ -247,6 +354,7 @@ impl InstanceClient {
             return;
         };
         if let Some(token) = guard.as_deref() {
+            let _files = session_files();
             let _ =
                 persist_remembered_session(path, &self.base.origin().ascii_serialization(), token);
         }
@@ -283,7 +391,7 @@ impl InstanceClient {
         }
     }
 
-    fn headers(&self, json: bool, csrf: bool) -> HeaderMap {
+    fn headers(&self, json: bool, csrf: bool, cookie: Option<String>) -> HeaderMap {
         let mut headers = HeaderMap::new();
         if json {
             headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -291,7 +399,7 @@ impl InstanceClient {
         if csrf && let Ok(origin) = HeaderValue::from_str(&self.origin()) {
             headers.insert(ORIGIN, origin);
         }
-        if let Some(cookie) = self.cookie_header()
+        if let Some(cookie) = cookie
             && let Ok(value) = HeaderValue::from_str(&cookie)
         {
             headers.insert(COOKIE, value);
@@ -313,19 +421,46 @@ impl InstanceClient {
         json: bool,
         csrf: bool,
     ) -> Result<reqwest::Response, String> {
+        self.send_with(method, path, body, json, csrf, Credentials::Current)
+            .await
+    }
+
+    async fn send_with(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<&[u8]>,
+        json: bool,
+        csrf: bool,
+        credentials: Credentials<'_>,
+    ) -> Result<reqwest::Response, String> {
         let url = self.join(path)?;
         let body = body.map(ToOwned::to_owned);
+        // One cookie for every attempt: a retry must not present a session
+        // opened while this request was in flight.
+        let cookie = match credentials {
+            Credentials::Current => self.cookie_header(),
+            Credentials::Session(token) | Credentials::Forgotten(token) => {
+                token.map(|token| format!("session={token}"))
+            }
+        };
         for attempt in 0..4 {
             let mut request = self
                 .client
                 .request(method.clone(), url.clone())
-                .headers(self.headers(json, csrf));
+                .headers(self.headers(json, csrf, cookie.clone()));
             if let Some(body) = body.as_deref() {
                 request = request.body(body.to_owned());
             }
             match request.send().await {
                 Ok(response) => {
-                    self.capture_session(response.headers());
+                    // A 401 never installs or clears a cookie here: the
+                    // bridge forgets only the session it presented.
+                    if !matches!(credentials, Credentials::Forgotten(_))
+                        && response.status() != StatusCode::UNAUTHORIZED
+                    {
+                        self.capture_session(response.headers());
+                    }
                     return Ok(response);
                 }
                 Err(_) if attempt < 3 => {
@@ -348,16 +483,29 @@ impl InstanceClient {
         self.send(method, path, Some(&bytes), true, csrf).await
     }
 
-    async fn relay(
+    async fn relay_with(
         &self,
         method: reqwest::Method,
         path: &str,
         body: Option<&[u8]>,
         json: bool,
         csrf: bool,
+        credentials: Credentials<'_>,
     ) -> Result<SynapseResponse, String> {
-        let response = self.send(method, path, body, json, csrf).await?;
+        let response = self
+            .send_with(method, path, body, json, csrf, credentials)
+            .await?;
         let status = response.status().as_u16();
+        if status == 401 {
+            // The status alone tells the client its session is gone; an
+            // unreadable body must not turn it into a transport error.
+            let body = response
+                .bytes()
+                .await
+                .ok()
+                .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+            return Ok(SynapseResponse { body, status });
+        }
         let bytes = response
             .bytes()
             .await
@@ -373,70 +521,109 @@ impl InstanceClient {
         Ok(SynapseResponse { body, status })
     }
 
-    async fn relay_json<T: Serialize>(
-        &self,
-        method: reqwest::Method,
-        path: &str,
-        body: &T,
-        csrf: bool,
-    ) -> Result<SynapseResponse, String> {
-        let bytes = serde_json::to_vec(body).map_err(|_| "unable to encode request".to_owned())?;
-        self.relay(method, path, Some(&bytes), true, csrf).await
-    }
-
     /// Execute the closed API contract used by the shared Vue client.
     ///
     /// Keeping this mapping here avoids granting the webview an arbitrary
     /// network primitive while preserving the web client's response semantics.
     pub async fn bridge_request(&self, request: SynapseRequest) -> Result<SynapseResponse, String> {
+        // On these routes a 401 can only mean that the session is gone
+        // (revoked or expired). Login, signup, password change and account
+        // deletion also answer 401 to a wrong password, which must not log out.
+        let session_route = matches!(
+            request,
+            SynapseRequest::Session
+                | SynapseRequest::StorageHealth
+                | SynapseRequest::Sessions
+                | SynapseRequest::RevokeOtherSessions
+                | SynapseRequest::RevokeSession { .. }
+                | SynapseRequest::ListVaults
+                | SynapseRequest::CreateVault
+                | SynapseRequest::GetEnvelope { .. }
+                | SynapseRequest::PutEnvelope { .. }
+                | SynapseRequest::Pull { .. }
+                | SynapseRequest::Push { .. }
+        );
+        let presented = self.current_token();
+        let call = Call {
+            client: self,
+            credentials: Credentials::Session(presented.as_deref()),
+        };
+        let response = self.dispatch(call, request).await;
+        if session_route
+            && matches!(&response, Ok(response) if response.status == 401)
+            && let Some(token) = presented.as_deref()
+        {
+            self.forget_session_if(token);
+        }
+        response
+    }
+
+    async fn dispatch(
+        &self,
+        call: Call<'_>,
+        request: SynapseRequest,
+    ) -> Result<SynapseResponse, String> {
         match request {
             SynapseRequest::Session => {
-                self.relay(reqwest::Method::GET, "v1/session", None, false, false)
+                call.relay(reqwest::Method::GET, "v1/session", None, false, false)
                     .await
             }
             SynapseRequest::PublicSignup => {
-                self.relay(reqwest::Method::GET, "auth/signup", None, false, false)
+                call.relay(reqwest::Method::GET, "auth/signup", None, false, false)
                     .await
             }
             SynapseRequest::StorageHealth => {
-                self.relay(reqwest::Method::GET, "health/storage", None, false, false)
+                call.relay(reqwest::Method::GET, "health/storage", None, false, false)
                     .await
             }
             SynapseRequest::Signup { body } => {
-                self.relay_json(reqwest::Method::POST, "auth/signup", &body, false)
+                call.relay_json(reqwest::Method::POST, "auth/signup", &body, false)
                     .await
             }
             SynapseRequest::Login { body } => {
                 let remember = body.remember_device;
-                let response = self
+                let response = call
                     .relay_json(reqwest::Method::POST, "auth/login", &body, false)
                     .await?;
                 if response.status == 204 {
                     if remember {
                         self.persist_current_session();
                     } else {
-                        forget_remembered_session(self.session_store.as_deref());
+                        let _files = session_files();
+                        let _ = forget_remembered_session(self.session_store.as_deref());
                     }
                 }
                 Ok(response)
             }
             SynapseRequest::Logout => {
+                // Forget the local copy first: an app killed while the request
+                // is in flight must not resume the session on its next start.
+                let (token, forgotten) = self.take_session();
                 let response = self
-                    .relay(reqwest::Method::POST, "auth/logout", None, false, true)
+                    .relay_with(
+                        reqwest::Method::POST,
+                        "auth/logout",
+                        None,
+                        false,
+                        true,
+                        Credentials::Forgotten(token.as_deref()),
+                    )
                     .await;
-                self.clear_session();
+                // The server revocation is still attempted, but a copy left on
+                // disk must be reported rather than silently kept.
+                forgotten.map_err(|_| "unable to forget the remembered session".to_owned())?;
                 response
             }
             SynapseRequest::ChangePassword { body } => {
-                self.relay_json(reqwest::Method::POST, "auth/password", &body, true)
+                call.relay_json(reqwest::Method::POST, "auth/password", &body, true)
                     .await
             }
             SynapseRequest::Sessions => {
-                self.relay(reqwest::Method::GET, "auth/sessions", None, false, false)
+                call.relay(reqwest::Method::GET, "auth/sessions", None, false, false)
                     .await
             }
             SynapseRequest::RevokeOtherSessions => {
-                self.relay(
+                call.relay(
                     reqwest::Method::POST,
                     "auth/sessions/revoke-others",
                     None,
@@ -449,7 +636,7 @@ impl InstanceClient {
                 if !is_uuid(&session_id) {
                     return Err("invalid session id".to_owned());
                 }
-                self.relay(
+                call.relay(
                     reqwest::Method::POST,
                     &format!("auth/sessions/{session_id}/revoke"),
                     None,
@@ -459,18 +646,22 @@ impl InstanceClient {
                 .await
             }
             SynapseRequest::DeleteAccount { body } => {
-                let response = self
+                let response = call
                     .relay_json(reqwest::Method::POST, "auth/account/delete", &body, true)
                     .await;
-                self.clear_session();
+                // A wrong password (401) or an unavailable server keeps the
+                // session: only a confirmed deletion ends it.
+                if matches!(&response, Ok(response) if (200..300).contains(&response.status)) {
+                    self.clear_session();
+                }
                 response
             }
             SynapseRequest::ListVaults => {
-                self.relay(reqwest::Method::GET, "v1/vaults", None, false, false)
+                call.relay(reqwest::Method::GET, "v1/vaults", None, false, false)
                     .await
             }
             SynapseRequest::CreateVault => {
-                self.relay_json(
+                call.relay_json(
                     reqwest::Method::POST,
                     "vaults",
                     &serde_json::json!({}),
@@ -480,7 +671,7 @@ impl InstanceClient {
             }
             SynapseRequest::GetEnvelope { vault_id } => {
                 validate_vault_id(&vault_id)?;
-                self.relay(
+                call.relay(
                     reqwest::Method::GET,
                     &format!("v1/vaults/{vault_id}/envelope"),
                     None,
@@ -491,7 +682,7 @@ impl InstanceClient {
             }
             SynapseRequest::PutEnvelope { vault_id, body } => {
                 validate_vault_id(&vault_id)?;
-                self.relay_json(
+                call.relay_json(
                     reqwest::Method::PUT,
                     &format!("v1/vaults/{vault_id}/envelope"),
                     &body,
@@ -507,7 +698,7 @@ impl InstanceClient {
                     path.push_str("&cursor=");
                     path.push_str(cursor.as_str());
                 }
-                self.relay(reqwest::Method::GET, &path, None, false, false)
+                call.relay(reqwest::Method::GET, &path, None, false, false)
                     .await
             }
             SynapseRequest::Push { vault_id, body } => {
@@ -515,7 +706,7 @@ impl InstanceClient {
                 if body.vault_id != vault_id {
                     return Err("operation vault does not match request vault".to_owned());
                 }
-                self.relay_json(
+                call.relay_json(
                     reqwest::Method::POST,
                     &format!("v1/vaults/{vault_id}/operations"),
                     &body,
@@ -892,9 +1083,10 @@ fn load_remembered_session(path: &Path, origin: &str) -> Option<String> {
     Some(record.token)
 }
 
-fn forget_remembered_session(path: Option<&Path>) {
-    if let Some(path) = path {
-        let _ = std::fs::remove_file(path);
+fn forget_remembered_session(path: Option<&Path>) -> std::io::Result<()> {
+    match path.map(std::fs::remove_file) {
+        Some(Err(error)) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
     }
 }
 
@@ -905,34 +1097,40 @@ mod tests {
         persist_remembered_session,
     };
 
-    /// Serves one canned HTTP response and returns the full raw request
-    /// (headers and `Content-Length` body) it received.
+    /// Reads one full HTTP request: headers, then its `Content-Length` body.
+    async fn read_request(stream: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut request = Vec::new();
+        let mut chunk = [0_u8; 1024];
+        loop {
+            let read = stream.read(&mut chunk).await.unwrap();
+            assert_ne!(read, 0, "client closed before sending a full request");
+            request.extend_from_slice(&chunk[..read]);
+            let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
+                continue;
+            };
+            let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+            let body_length = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .map_or(0, |value| value.trim().parse().unwrap());
+            if request.len() >= end + 4 + body_length {
+                return String::from_utf8(request).unwrap();
+            }
+        }
+    }
+
+    /// Serves one canned HTTP response and returns the full raw request it
+    /// received.
     async fn one_shot_server(response: &'static str) -> (String, tokio::task::JoinHandle<String>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::io::AsyncWriteExt;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await.unwrap();
-            let mut request = Vec::new();
-            let mut chunk = [0_u8; 1024];
-            loop {
-                let read = stream.read(&mut chunk).await.unwrap();
-                assert_ne!(read, 0, "client closed before sending a full request");
-                request.extend_from_slice(&chunk[..read]);
-                let Some(end) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
-                    continue;
-                };
-                let headers = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
-                let body_length = headers
-                    .lines()
-                    .find_map(|line| line.strip_prefix("content-length:"))
-                    .map_or(0, |value| value.trim().parse().unwrap());
-                if request.len() >= end + 4 + body_length {
-                    break;
-                }
-            }
+            let request = read_request(&mut stream).await;
             stream.write_all(response.as_bytes()).await.unwrap();
-            String::from_utf8(request).unwrap()
+            request
         });
         (address, server)
     }
@@ -1144,6 +1342,262 @@ mod tests {
         );
     }
 
+    const TOKEN: &str = "synthetic-session-token";
+
+    /// A client bound to `address` whose remembered session is `TOKEN`.
+    fn remembered_client(
+        address: &str,
+        directory: &std::path::Path,
+    ) -> (InstanceClient, std::path::PathBuf) {
+        let client = InstanceClient::connect_with_session_store(
+            address,
+            Some(directory.join("remembered-session")),
+        )
+        .unwrap();
+        *client.session.lock().unwrap() = Some(TOKEN.into());
+        client.persist_current_session();
+        let stored = client.session_store.clone().unwrap();
+        assert!(load_remembered_session(&stored, &client.origin()).is_some());
+        (client, stored)
+    }
+
+    #[tokio::test]
+    async fn a_rejected_session_is_forgotten_without_a_set_cookie() {
+        let directory = tempfile::tempdir().unwrap();
+        let (address, server) = one_shot_server(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let (client, stored) = remembered_client(&address, directory.path());
+        let response = client
+            .bridge_request(super::SynapseRequest::Session)
+            .await
+            .unwrap();
+        assert_eq!(response.status, 401);
+        server.await.unwrap();
+        assert!(client.cookie_header().is_none());
+        assert!(!stored.exists());
+    }
+
+    #[tokio::test]
+    async fn a_wrong_current_password_keeps_the_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let (address, server) = one_shot_server(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let (client, stored) = remembered_client(&address, directory.path());
+        let request = serde_json::from_value(serde_json::json!({
+            "kind": "change-password",
+            "body": { "current_password": "wrong", "new_password": "next" },
+        }))
+        .unwrap();
+        let response = client.bridge_request(request).await.unwrap();
+        assert_eq!(response.status, 401);
+        server.await.unwrap();
+        assert_eq!(client.cookie_header(), Some(format!("session={TOKEN}")));
+        assert!(stored.exists());
+    }
+
+    #[tokio::test]
+    async fn logout_forgets_the_local_session_before_the_server_answers() {
+        use tokio::io::AsyncWriteExt;
+        let directory = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let (client, stored) = remembered_client(&address, directory.path());
+        let watched = stored.clone();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let request = read_request(&mut stream).await;
+            // An app killed now must not find a session to resume.
+            let forgotten_before_answer = !watched.exists();
+            stream
+                .write_all(
+                    b"HTTP/1.1 204 No Content\r\nSet-Cookie: session=unexpected-new-session-token; Path=/\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            (forgotten_before_answer, request)
+        });
+        let response = client
+            .bridge_request(super::SynapseRequest::Logout)
+            .await
+            .unwrap();
+        assert_eq!(response.status, 204);
+        let (forgotten_before_answer, request) = server.await.unwrap();
+        assert!(forgotten_before_answer);
+        assert!(request.contains(&format!("cookie: session={TOKEN}")));
+        // The logout answer cannot install a session again.
+        assert!(client.cookie_header().is_none());
+        assert!(!stored.exists());
+    }
+
+    #[tokio::test]
+    async fn logout_reports_a_remembered_session_it_could_not_forget() {
+        let directory = tempfile::tempdir().unwrap();
+        let (address, server) =
+            one_shot_server("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").await;
+        let (client, stored) = remembered_client(&address, directory.path());
+        std::fs::remove_file(&stored).unwrap();
+        std::fs::create_dir(&stored).unwrap();
+        let result = client.bridge_request(super::SynapseRequest::Logout).await;
+        assert_eq!(
+            result.unwrap_err(),
+            "unable to forget the remembered session"
+        );
+        // The server revocation was still attempted with the session.
+        assert!(
+            server
+                .await
+                .unwrap()
+                .contains(&format!("cookie: session={TOKEN}"))
+        );
+        assert!(client.cookie_header().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_rejected_session_with_an_unreadable_body_is_still_forgotten() {
+        let directory = tempfile::tempdir().unwrap();
+        let (address, server) = one_shot_server(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/html\r\nContent-Length: 10\r\nConnection: close\r\n\r\n<h1>no</h1",
+        )
+        .await;
+        let (client, stored) = remembered_client(&address, directory.path());
+        let response = client
+            .bridge_request(super::SynapseRequest::ListVaults)
+            .await
+            .unwrap();
+        assert_eq!(response.status, 401);
+        assert!(response.body.is_none());
+        server.await.unwrap();
+        assert!(client.cookie_header().is_none());
+        assert!(!stored.exists());
+    }
+
+    #[tokio::test]
+    async fn a_late_rejection_keeps_a_session_opened_in_the_meantime() {
+        use tokio::io::AsyncWriteExt;
+        let directory = tempfile::tempdir().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let (client, stored) = remembered_client(&address, directory.path());
+        let (received, request_seen) = tokio::sync::oneshot::channel();
+        let (answer, answer_now) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            read_request(&mut stream).await;
+            received.send(()).unwrap();
+            answer_now.await.unwrap();
+            stream
+                .write_all(
+                    b"HTTP/1.1 401 Unauthorized\r\nSet-Cookie: session=; Path=/; Max-Age=0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+        let newer = "newer-synthetic-session-token";
+        let (response, ()) = tokio::join!(
+            client.bridge_request(super::SynapseRequest::Session),
+            async {
+                request_seen.await.unwrap();
+                *client.session.lock().unwrap() = Some(newer.into());
+                client.persist_current_session();
+                answer.send(()).unwrap();
+            }
+        );
+        assert_eq!(response.unwrap().status, 401);
+        server.await.unwrap();
+        assert_eq!(client.cookie_header(), Some(format!("session={newer}")));
+        assert_eq!(
+            load_remembered_session(&stored, &client.origin()).as_deref(),
+            Some(newer)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejection_on_a_replaced_client_keeps_the_newer_remembered_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let (address, server) = one_shot_server(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let (older, stored) = remembered_client(&address, directory.path());
+        // The bridge was reconfigured on the same origin and signed in again.
+        let newer = InstanceClient::connect_with_session_store(
+            &address,
+            Some(directory.path().join("remembered-session")),
+        )
+        .unwrap();
+        *newer.session.lock().unwrap() = Some("newer-synthetic-session-token".into());
+        newer.persist_current_session();
+        let response = older
+            .bridge_request(super::SynapseRequest::Session)
+            .await
+            .unwrap();
+        assert_eq!(response.status, 401);
+        server.await.unwrap();
+        assert!(older.cookie_header().is_none());
+        assert_eq!(
+            load_remembered_session(&stored, &older.origin()).as_deref(),
+            Some("newer-synthetic-session-token")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejected_session_with_a_truncated_body_is_still_forgotten() {
+        let directory = tempfile::tempdir().unwrap();
+        let (address, server) = one_shot_server(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 64\r\nConnection: close\r\n\r\n{\"error\"",
+        )
+        .await;
+        let (client, stored) = remembered_client(&address, directory.path());
+        let response = client
+            .bridge_request(super::SynapseRequest::Session)
+            .await
+            .unwrap();
+        assert_eq!(response.status, 401);
+        server.await.unwrap();
+        assert!(client.cookie_header().is_none());
+        assert!(!stored.exists());
+    }
+
+    #[tokio::test]
+    async fn account_deletion_keeps_the_session_after_a_wrong_password() {
+        let directory = tempfile::tempdir().unwrap();
+        let (address, server) = one_shot_server(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let (client, stored) = remembered_client(&address, directory.path());
+        let request = serde_json::from_value(serde_json::json!({
+            "kind": "delete-account",
+            "body": { "password": "wrong" },
+        }))
+        .unwrap();
+        assert_eq!(client.bridge_request(request).await.unwrap().status, 401);
+        server.await.unwrap();
+        assert_eq!(client.cookie_header(), Some(format!("session={TOKEN}")));
+        assert!(stored.exists());
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_account_deletion_forgets_the_session() {
+        let directory = tempfile::tempdir().unwrap();
+        let (address, server) =
+            one_shot_server("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").await;
+        let (client, stored) = remembered_client(&address, directory.path());
+        let request = serde_json::from_value(serde_json::json!({
+            "kind": "delete-account",
+            "body": { "password": "right" },
+        }))
+        .unwrap();
+        assert_eq!(client.bridge_request(request).await.unwrap().status, 204);
+        server.await.unwrap();
+        assert!(client.cookie_header().is_none());
+        assert!(!stored.exists());
+    }
+
     #[test]
     fn session_cookie_parser_keeps_only_the_opaque_token() {
         assert_eq!(
@@ -1280,7 +1734,7 @@ mod tests {
         let path = directory.path().join("remembered-session");
         persist_remembered_session(&path, "http://127.0.0.1:3000", "opaque-session-token")
             .expect("persist");
-        forget_remembered_session(Some(&path));
+        forget_remembered_session(Some(&path)).unwrap();
         assert!(!path.exists());
         let client =
             InstanceClient::connect_with_session_store("http://127.0.0.1:3000", Some(path))

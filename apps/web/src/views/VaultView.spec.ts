@@ -729,6 +729,37 @@ it("retains a rejected durable draft and blocks logout and note switching", asyn
   );
 });
 
+it("warns once the login page shows when logout could not finish", async () => {
+  const { wrapper, auth, router } = await mountVault();
+  vi.spyOn(auth, "logout").mockRejectedValue(new Error("bridge"));
+  const events: string[] = [];
+  router.afterEach((to) => {
+    events.push(`route:${to.path}`);
+    // The vault view clears its toasts when it unmounts on navigation.
+    clearToasts();
+  });
+  await wrapper.get(".logout-button").trigger("click");
+  await flushPromises();
+  expect(events).toEqual(["route:/login"]);
+  expect(toasts.value.at(-1)).toMatchObject({ kind: "error" });
+  expect(toasts.value.at(-1)?.message).toContain(
+    "révoquez les autres sessions",
+  );
+  wrapper.unmount();
+});
+
+it("asks for a local retry when only the device cleanup failed", async () => {
+  const { wrapper, auth } = await mountVault();
+  vi.spyOn(auth, "logout").mockRejectedValue(
+    new Error("Local sign-out incomplete"),
+  );
+  await wrapper.get(".logout-button").trigger("click");
+  await flushPromises();
+  expect(toasts.value.at(-1)?.message).toContain("cet appareil");
+  expect(toasts.value.at(-1)?.message).not.toContain("révoquez");
+  wrapper.unmount();
+});
+
 it("does not claim an offline unsaved draft is already durable", async () => {
   const { wrapper, vault } = await mountVault();
   vault.syncStatus = "offline";
