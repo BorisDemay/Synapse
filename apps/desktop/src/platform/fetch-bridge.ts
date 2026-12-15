@@ -24,19 +24,35 @@ interface SynapseResponse {
   status: number;
 }
 
-const nativeFetch = globalThis.fetch.bind(globalThis);
+/** The WebView's own fetch, captured when the bridge is installed. */
+let nativeFetch: typeof fetch | undefined;
 const INSTANCE_URL_KEY = "synapse-instance-url";
 let installed = false;
 let instanceReady: Promise<void> | undefined;
 let developmentInstanceUrl: string | undefined;
 let activeInstanceUrl: string | undefined;
+let defaultInstanceUrl: string | null | undefined;
+let failClosed = false;
+
+/** Same-origin folders that hold the bundled app assets (Vite, Vditor). */
+const ASSET_FOLDERS = ["/assets/", "/vendor/"];
+
+function refuse(): never {
+  throw new TypeError("request not allowed by the native bridge");
+}
 
 function ensureInstance(): Promise<void> {
   const url =
     developmentInstanceUrl ??
     localStorage.getItem(INSTANCE_URL_KEY) ??
-    import.meta.env.VITE_SYNAPSE_INSTANCE_URL ??
-    "http://127.0.0.1:3000";
+    (defaultInstanceUrl === null
+      ? null
+      : (defaultInstanceUrl ??
+        import.meta.env.VITE_SYNAPSE_INSTANCE_URL ??
+        "http://127.0.0.1:3000"));
+  if (url === null) {
+    return Promise.reject(new TypeError("instance url is not configured"));
+  }
   if (!instanceReady || activeInstanceUrl !== url) {
     activeInstanceUrl = url;
     instanceReady = invoke("set_instance_url", { url }).then(
@@ -155,16 +171,67 @@ function responseFrom(result: SynapseResponse): Response {
   });
 }
 
+/**
+ * The absolute URL of a GET or HEAD of a bundled asset of the app itself, or
+ * `null`. It is resolved once, against the document base like the WebView's
+ * `fetch`, and that same URL is what gets fetched.
+ */
+function appAssetUrl(input: RequestInfo | URL, init?: RequestInit): URL | null {
+  const raw =
+    typeof input === "string"
+      ? input
+      : input instanceof URL
+        ? input.toString()
+        : input.url;
+  const method = (
+    init?.method ?? (input instanceof Request ? input.method : "GET")
+  ).toUpperCase();
+  let url: URL;
+  try {
+    url = new URL(raw, document.baseURI);
+  } catch {
+    return null;
+  }
+  return url.origin === window.location.origin &&
+    (method === "GET" || method === "HEAD") &&
+    ASSET_FOLDERS.some((folder) => url.pathname.startsWith(folder))
+    ? url
+    : null;
+}
+
+export interface FetchBridgeOptions {
+  /** Development instance; overrides the remembered URL. */
+  instanceUrl?: string;
+  /**
+   * Instance used before the user enters one. `undefined` keeps the desktop
+   * default (build variable, then the local API); `null` means none at all.
+   */
+  defaultInstanceUrl?: string | null;
+  /**
+   * Refuse everything but the mapped Synapse routes and GET or HEAD of the
+   * app's own assets, instead of passing it to the WebView's own `fetch`
+   * (mobile shell, ADR 0027).
+   */
+  failClosed?: boolean;
+}
+
 export function installDesktopFetchBridge(
-  options: { instanceUrl?: string } = {},
+  options: FetchBridgeOptions = {},
 ): void {
   if (installed) return;
   installed = true;
+  nativeFetch = globalThis.fetch.bind(globalThis);
   developmentInstanceUrl = options.instanceUrl;
+  defaultInstanceUrl = options.defaultInstanceUrl;
+  failClosed = options.failClosed ?? false;
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = await mapRequest(input, init);
+    const webviewFetch = nativeFetch as typeof fetch;
     if (!request) {
-      return nativeFetch(input, init);
+      if (!failClosed) return webviewFetch(input, init);
+      const asset = appAssetUrl(input, init);
+      if (!asset) refuse();
+      return webviewFetch(input instanceof Request ? input : asset.href, init);
     }
     await ensureInstance();
     return responseFrom(
@@ -175,9 +242,12 @@ export function installDesktopFetchBridge(
 
 /** Test-only reset; production installs the bridge once during bootstrap. */
 export function resetDesktopFetchBridgeForTests(): void {
-  globalThis.fetch = nativeFetch;
+  if (nativeFetch) globalThis.fetch = nativeFetch;
+  nativeFetch = undefined;
   installed = false;
   instanceReady = undefined;
   developmentInstanceUrl = undefined;
   activeInstanceUrl = undefined;
+  defaultInstanceUrl = undefined;
+  failClosed = false;
 }

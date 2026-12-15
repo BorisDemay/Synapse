@@ -81,16 +81,21 @@ describe("desktop Synapse fetch bridge", () => {
   });
 
   it("does not intercept third-party requests", async () => {
-    const nativeFetch = globalThis.fetch;
+    resetDesktopFetchBridgeForTests();
+    const webviewFetch = globalThis.fetch;
     const external = vi.fn().mockResolvedValue(new Response("ok"));
     globalThis.fetch = external;
-    installDesktopFetchBridge();
+    try {
+      installDesktopFetchBridge();
 
-    await fetch("https://api.openai.com/v1/responses");
+      await fetch("https://api.openai.com/v1/responses");
 
-    expect(invoke).not.toHaveBeenCalled();
-    expect(external).toHaveBeenCalledOnce();
-    globalThis.fetch = nativeFetch;
+      expect(invoke).not.toHaveBeenCalled();
+      expect(external).toHaveBeenCalledOnce();
+    } finally {
+      resetDesktopFetchBridgeForTests();
+      globalThis.fetch = webviewFetch;
+    }
   });
 
   it("sends JSON payloads as typed command data, never an HTTP request", async () => {
@@ -148,4 +153,112 @@ it("uses the configured build instance only as the initial default", async () =>
     url: "http://127.0.0.1:13998",
   });
   vi.unstubAllEnvs();
+});
+
+describe("fail-closed bridge for the mobile shell", () => {
+  beforeEach(() => {
+    invoke.mockReset();
+    localStorage.clear();
+    resetDesktopFetchBridgeForTests();
+    installDesktopFetchBridge({ defaultInstanceUrl: null, failClosed: true });
+  });
+
+  it("refuses third-party requests instead of sending them from the WebView", async () => {
+    await expect(fetch("https://api.openai.com/v1/responses")).rejects.toThrow(
+      "request not allowed by the native bridge",
+    );
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("refuses every route the closed bridge does not map", async () => {
+    for (const path of [
+      "/auth/users",
+      "/v1/vaults/x/attachments",
+      "/admin",
+      "/metrics",
+      "/health/live",
+      "/vaults",
+      "/unknown",
+      "https://evil.example.test/assets/x.js",
+    ]) {
+      await expect(fetch(path)).rejects.toThrow(
+        "request not allowed by the native bridge",
+      );
+    }
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("serves the app's own assets through the WebView fetch", async () => {
+    resetDesktopFetchBridgeForTests();
+    const webviewFetch = globalThis.fetch;
+    const assets = vi.fn().mockResolvedValue(new Response("asset"));
+    globalThis.fetch = assets;
+    try {
+      installDesktopFetchBridge({ defaultInstanceUrl: null, failClosed: true });
+      await fetch("/vendor/vditor/dist/js/i18n/fr_FR.js");
+      await fetch("/assets/app.js");
+      await fetch("/vendor/vditor/dist/index.css", { method: "HEAD" });
+      expect(assets.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+        "/vendor/vditor/dist/js/i18n/fr_FR.js",
+        "/assets/app.js",
+        "/vendor/vditor/dist/index.css",
+      ]);
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      resetDesktopFetchBridgeForTests();
+      globalThis.fetch = webviewFetch;
+    }
+  });
+
+  it("checks a relative asset path where the WebView would really fetch it", async () => {
+    resetDesktopFetchBridgeForTests();
+    const webviewFetch = globalThis.fetch;
+    const assets = vi.fn().mockResolvedValue(new Response("asset"));
+    globalThis.fetch = assets;
+    window.history.pushState({}, "", "/vault/");
+    try {
+      installDesktopFetchBridge({ defaultInstanceUrl: null, failClosed: true });
+      // From /vault/, "assets/app.js" is /vault/assets/app.js: not an asset.
+      await expect(fetch("assets/app.js")).rejects.toThrow(
+        "request not allowed by the native bridge",
+      );
+      expect(assets).not.toHaveBeenCalled();
+    } finally {
+      window.history.pushState({}, "", "/");
+      resetDesktopFetchBridgeForTests();
+      globalThis.fetch = webviewFetch;
+    }
+  });
+
+  it("refuses writes even to asset folders", async () => {
+    await expect(
+      fetch("/assets/app.js", { body: "{}", method: "POST" }),
+    ).rejects.toThrow("request not allowed by the native bridge");
+  });
+
+  it("ignores the build instance variable when no default is allowed", async () => {
+    vi.stubEnv("VITE_SYNAPSE_INSTANCE_URL", "http://127.0.0.1:13999");
+    try {
+      await expect(fetch("/v1/session")).rejects.toThrow(
+        "instance url is not configured",
+      );
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("has no instance until the user enters one", async () => {
+    await expect(fetch("/v1/session")).rejects.toThrow(
+      "instance url is not configured",
+    );
+    expect(invoke).not.toHaveBeenCalled();
+
+    localStorage.setItem("synapse-instance-url", "https://notes.example.test");
+    invoke.mockResolvedValue({ body: { user_id: "user-1" }, status: 200 });
+    await fetch("/v1/session");
+    expect(invoke).toHaveBeenNthCalledWith(1, "set_instance_url", {
+      url: "https://notes.example.test",
+    });
+  });
 });
