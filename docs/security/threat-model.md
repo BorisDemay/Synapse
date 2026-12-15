@@ -19,10 +19,10 @@ l’appartenance à un coffre ou les numéros de révision.
 | Ciphertexts et enveloppes de clés          | Intégrité SHA-256, stockage opaque et contrôle d’accès                                                                                                                                      |
 | Base PostgreSQL et volume de blobs         | Aucun contenu de coffre en clair, sauvegarde restaurable                                                                                                                                    |
 | Cache navigateur                           | IndexedDB ciphertext-only, purge de clé au verrouillage                                                                                                                                     |
-| Enveloppe d’appareil de confiance          | AES-GCM Web Crypto, clé non extractible dans IndexedDB ; jamais de clé de coffre en clair                                                                                                   |
+| Enveloppe d’appareil de confiance          | AES-GCM Web Crypto, clé non extractible pour JavaScript mais sérialisée par le navigateur dans son profil (permissions OS et verrouillage de l’appareil) ; jamais de clé de coffre en clair |
 | Jeton d’assistant IA                    | Optionnel ; enveloppé avec la clé de coffre, ciphertext IndexedDB sur web et desktop ; appel direct à OpenAI, jamais le serveur Synapse, sauf relais ChatGPT opt-in (ADR 0026, mémoire serveur uniquement)                                                     |
 | Conversations de l’assistant IA                        | Fils, titres, messages et notes liées chiffrés avec la clé de coffre et un AAD dédié ; stockage local uniquement, purgé de la mémoire au verrouillage                                       |
-| Cookie de session desktop                  | Jar mémoire Rust ; copie optionnelle du jeton opaque dans le répertoire de données de l’application si « Se souvenir de cet appareil » (ADR 0014) ; jamais exposé à Vue ni à `localStorage` |
+| Cookie de session desktop et Android       | Jar mémoire Rust ; copie optionnelle du jeton opaque dans le répertoire de données de l’application si « Se souvenir de cet appareil » (ADR 0014) ; jamais exposé à Vue ni à `localStorage` |
 | Chaîne de mise à jour                      | Clé publique Tauri embarquée, clé privée GitHub protégée, Authenticode Windows, checksums et SBOM ; aucun secret dans les artefacts                                                         |
 
 ## Frontières de confiance
@@ -38,6 +38,22 @@ d’accès HTTP générique.
 L’updater suit la même origine validée. Il refuse HTTP hors loopback, vérifie la
 signature Tauri avant installation et refuse les versions inférieures. La
 WebView ne reçoit aucune permission updater générique.
+
+### Client mobile Android (cible, en cours de livraison)
+
+Ces contrôles sont les exigences de l’ADR 0027 pour `apps/mobile`, en cours de
+construction. Le pont partagé applique déjà la politique de transport mobile ;
+le reste est vérifié à la livraison du client. Le client Android embarque le même client Vue et le même pont Rust
+fermé que le desktop, sans dossier miroir ni Markdown en clair. Le pont refuse
+toute requête qu’il ne reconnaît pas. La politique de transport est appliquée
+dans Rust : HTTPS seulement en release, aucun HTTP en clair même sur loopback,
+car un port loopback du téléphone peut être ouvert par une autre application. Le profil local est lié à une seule
+instance. Les sauvegardes cloud et les transferts entre appareils excluent
+toutes les données de l’application. `FLAG_SECURE` masque l’écran aux captures
+et aux applications récentes, et la navigation hors de l’origine de
+l’application est bloquée. Le coffre se verrouille à la reprise après 5 minutes
+en arrière-plan, et l’appareil de confiance n’agit qu’après un geste explicite.
+Les services d’accessibilité et le clavier voient le texte affiché ou saisi.
 
 ### Navigateur
 
@@ -82,6 +98,8 @@ par une empreinte validée et ne dérivent jamais d’un chemin fourni par un cl
 | Fuite de diagnostics                 | Redaction testée, logs structurés sans payload, secrets ni cookies                                                                                             |
 | Perte de phrase secrète              | Limite documentée : pas de récupération implicite ni escrow serveur                                                                                            |
 | Assistant IA optionnel            | Credential fourni par l’utilisateur, `store: false`, historique local chiffré, notes attachées seulement, pas de proxy Synapse sauf relais ChatGPT opt-in (ADR 0026, mémoire serveur uniquement) ; OpenAI voit le clair choisi   |
+| Perte ou vol du téléphone            | Verrouillage à la reprise, geste explicite pour l’appareil de confiance, sauvegardes et transferts exclus ; le verrouillage d’écran Android reste la protection de l’enveloppe (ADR 0027) |
+| Application tierce sur le téléphone  | Politique HTTPS dans le pont Rust, aucun HTTP en clair en release (y compris sur loopback), une seule activité exportée, navigation confinée à l’origine de l’application |
 | Compromission du feed de mise à jour | TLS, origine d’instance fermée, signature Tauri obligatoire et Authenticode Windows                                                                            |
 | Publication partielle ou prématurée  | Parité Windows/Linux/web, santé et identité vérifiées, manifestes mutables remplacés en dernier                                                                |
 | Vol du compte de déploiement         | Tag Tailscale éphémère, hôte SSH épinglé, compte sans sudo général et commande forcée                                                                          |

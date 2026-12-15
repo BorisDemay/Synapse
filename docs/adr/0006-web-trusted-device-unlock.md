@@ -19,8 +19,9 @@ Le client web peut enregistrer un appareil de confiance **dans ce navigateur**,
 uniquement après un déverrouillage réussi par phrase.
 
 - Une clé AES-GCM 256 bits **non extractible** est créée par Web Crypto et
-  stockée dans IndexedDB. Elle ne quitte pas le module cryptographique du
-  navigateur.
+  stockée dans IndexedDB. JavaScript ne peut pas l’exporter, mais le navigateur
+  sérialise sa valeur dans son profil (précision de l’ADR 0027) : quiconque lit
+  ce profil peut s’en servir.
 - La clé de coffre est chiffrée avec cette clé (AES-GCM, AAD lié au coffre) ;
   IndexedDB conserve l’IV, le ciphertext et la `CryptoKey` non extractible.
 - La phrase, la clé de coffre en clair et une clé de wrapping exportable ne

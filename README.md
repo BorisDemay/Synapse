@@ -158,6 +158,7 @@ The responsibility boundaries of the monorepo are recorded in the ADRs:
 - [ADR 0002 — Operation and revision based synchronization](docs/adr/0002-sync-versioning.md)
 - [ADR 0011 — The encrypted web client is canonical](docs/adr/0011-web-client-canonical.md)
 - [ADR 0014 — Remembered account session](docs/adr/0014-remembered-account-session.md)
+- [ADR 0027 — Android mobile client (in progress)](docs/adr/0027-android-mobile-client.md)
 - [ADR 0015 — Continuous, signed updates](docs/adr/0015-continuous-signed-updates.md)
 - [ADR 0013 — Desktop folder replica and server priority](docs/adr/0013-desktop-folder-replica-and-server-priority.md)
 - [ADR 0016 — Standalone encrypted desktop vaults](docs/adr/0016-standalone-encrypted-desktop-vaults.md)

@@ -54,7 +54,7 @@
 
 ## Qualité et livraison
 
-- Cibles MVP : Windows et Linux ; ne pas introduire de comportement exclusif à macOS.
+- Cibles MVP : Windows et Linux pour le desktop, Android pour le client mobile (ADR 0027) ; ne pas introduire de comportement exclusif à macOS.
 - Les migrations sont rejouables et testées avec une vraie PostgreSQL de test.
 - Le déploiement minimal doit rester Docker Compose + PostgreSQL + volume de blobs + Caddy, sans option payante.
 - Toute opération de sauvegarde doit avoir un scénario de restauration automatisé.
