@@ -162,6 +162,14 @@ impl TransportPolicy {
     }
 }
 
+/// Logout error: the server confirmed the logout, but this device could not
+/// remove its remembered session copy.
+pub const LOGOUT_FORGET_FAILED: &str = "unable to forget the remembered session";
+/// Logout error: the remembered copy could not be removed, and the server did
+/// not confirm the logout either.
+pub const LOGOUT_FORGET_AND_REVOKE_FAILED: &str =
+    "unable to forget the remembered session or confirm the logout";
+
 /// Which session cookie a request presents.
 #[derive(Clone, Copy)]
 enum Credentials<'a> {
@@ -312,7 +320,9 @@ impl InstanceClient {
         let origin = self.base.origin().ascii_serialization();
         let forgotten = match self.session_store.as_deref() {
             Some(path) => match load_remembered_session(path, &origin) {
-                Some(stored) if Some(stored.as_str()) != token.as_deref() => Ok(()),
+                Some(stored) if token.is_some() && Some(stored.as_str()) != token.as_deref() => {
+                    Ok(())
+                }
                 _ => forget_remembered_session(Some(path)),
             },
             None => Ok(()),
@@ -610,8 +620,23 @@ impl InstanceClient {
                     )
                     .await;
                 // The server revocation is still attempted, but a copy left on
-                // disk must be reported rather than silently kept.
-                forgotten.map_err(|_| "unable to forget the remembered session".to_owned())?;
+                // disk must be reported rather than silently kept, together
+                // with whether the server confirmed the logout.
+                if forgotten.is_err() {
+                    // A 401 confirms only when a session was presented: without
+                    // one the server answers 401 before looking at anything.
+                    let confirmed = matches!(
+                        &response,
+                        Ok(response) if (200..300).contains(&response.status)
+                            || (response.status == 401 && token.is_some())
+                    );
+                    return Err(if confirmed {
+                        LOGOUT_FORGET_FAILED
+                    } else {
+                        LOGOUT_FORGET_AND_REVOKE_FAILED
+                    }
+                    .to_owned());
+                }
                 response
             }
             SynapseRequest::ChangePassword { body } => {
@@ -1434,6 +1459,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn logout_without_a_session_in_memory_still_removes_the_remembered_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let (address, server) = one_shot_server(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let (client, stored) = remembered_client(&address, directory.path());
+        *client.session.lock().unwrap() = None;
+        let response = client
+            .bridge_request(super::SynapseRequest::Logout)
+            .await
+            .unwrap();
+        assert_eq!(response.status, 401);
+        assert!(
+            !server
+                .await
+                .unwrap()
+                .to_ascii_lowercase()
+                .contains("cookie:")
+        );
+        assert!(!stored.exists());
+    }
+
+    #[tokio::test]
     async fn logout_reports_a_remembered_session_it_could_not_forget() {
         let directory = tempfile::tempdir().unwrap();
         let (address, server) =
@@ -1454,6 +1503,61 @@ mod tests {
                 .contains(&format!("cookie: session={TOKEN}"))
         );
         assert!(client.cookie_header().is_none());
+    }
+
+    #[tokio::test]
+    async fn logout_reports_both_failures_when_the_server_does_not_confirm() {
+        let directory = tempfile::tempdir().unwrap();
+        let (address, server) = one_shot_server(
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let (client, stored) = remembered_client(&address, directory.path());
+        std::fs::remove_file(&stored).unwrap();
+        std::fs::create_dir(&stored).unwrap();
+        let result = client.bridge_request(super::SynapseRequest::Logout).await;
+        assert_eq!(
+            result.unwrap_err(),
+            "unable to forget the remembered session or confirm the logout"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_anonymous_401_does_not_confirm_a_logout() {
+        let directory = tempfile::tempdir().unwrap();
+        let (address, server) = one_shot_server(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let (client, stored) = remembered_client(&address, directory.path());
+        *client.session.lock().unwrap() = None;
+        std::fs::remove_file(&stored).unwrap();
+        std::fs::create_dir(&stored).unwrap();
+        let result = client.bridge_request(super::SynapseRequest::Logout).await;
+        assert_eq!(
+            result.unwrap_err(),
+            "unable to forget the remembered session or confirm the logout"
+        );
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_401_to_a_presented_session_confirms_the_logout() {
+        let directory = tempfile::tempdir().unwrap();
+        let (address, server) = one_shot_server(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let (client, stored) = remembered_client(&address, directory.path());
+        std::fs::remove_file(&stored).unwrap();
+        std::fs::create_dir(&stored).unwrap();
+        let result = client.bridge_request(super::SynapseRequest::Logout).await;
+        assert_eq!(
+            result.unwrap_err(),
+            "unable to forget the remembered session"
+        );
+        server.await.unwrap();
     }
 
     #[tokio::test]

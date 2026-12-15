@@ -12,7 +12,7 @@ import {
 } from "@synapse/ui";
 import QuickAssistantPrompt from "../components/QuickAssistantPrompt.vue";
 import { useAssistantStore } from "../stores/assistant";
-import { useAuthStore } from "../stores/auth";
+import { LogoutIncompleteError, useAuthStore } from "../stores/auth";
 import { useVaultStore } from "../stores/vault";
 import VaultView from "./VaultView.vue";
 import { clearToasts, toasts } from "../notifications/toasts";
@@ -751,12 +751,26 @@ it("warns once the login page shows when logout could not finish", async () => {
 it("asks for a local retry when only the device cleanup failed", async () => {
   const { wrapper, auth } = await mountVault();
   vi.spyOn(auth, "logout").mockRejectedValue(
-    new Error("Local sign-out incomplete"),
+    new LogoutIncompleteError({ local: true, server: false }),
   );
   await wrapper.get(".logout-button").trigger("click");
   await flushPromises();
   expect(toasts.value.at(-1)?.message).toContain("cet appareil");
   expect(toasts.value.at(-1)?.message).not.toContain("révoquez");
+  wrapper.unmount();
+});
+
+it("gives both instructions in one warning when logout failed everywhere", async () => {
+  const { wrapper, auth } = await mountVault();
+  vi.spyOn(auth, "logout").mockRejectedValue(
+    new LogoutIncompleteError({ local: true, server: true }),
+  );
+  await wrapper.get(".logout-button").trigger("click");
+  await flushPromises();
+  const warnings = toasts.value.filter((toast) => toast.kind === "error");
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]?.message).toContain("révoquez les autres sessions");
+  expect(warnings[0]?.message).toContain("cet appareil");
   wrapper.unmount();
 });
 

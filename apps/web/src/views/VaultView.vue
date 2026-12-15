@@ -84,7 +84,7 @@ import {
   ASSISTANT_RELAY_NOTICE_CHANGED,
   useAssistantStore,
 } from "../stores/assistant";
-import { useAuthStore } from "../stores/auth";
+import { LogoutIncompleteError, useAuthStore } from "../stores/auth";
 import {
   useVaultStore,
   type DeletedItemRow,
@@ -1284,24 +1284,27 @@ async function logout() {
     !(await save(content.value))
   )
     return;
-  let failure: "local" | "server" | null = null;
+  let failure: LogoutIncompleteError | null = null;
   try {
     await auth.logout();
   } catch (error) {
     failure =
-      error instanceof Error && error.message === "Local sign-out incomplete"
-        ? "local"
-        : "server";
+      error instanceof LogoutIncompleteError
+        ? error
+        : new LogoutIncompleteError({ local: false, server: true });
   }
   await router.replace("/login");
   // Leaving this view clears its toasts: warn only once the login page shows.
   if (failure) {
+    const steps = [
+      failure.server &&
+        "la session n’a peut-être pas été fermée sur le serveur : reconnectez-vous, puis révoquez les autres sessions dans les paramètres",
+      failure.local &&
+        "cet appareil n’a pas pu effacer toutes ses données de session : rechargez l’application puis déconnectez-vous de nouveau",
+    ].filter(Boolean);
     notify({
       kind: "error",
-      message:
-        failure === "local"
-          ? "Déconnexion incomplète : cet appareil n’a pas pu effacer toutes ses données de session. Rechargez l’application puis déconnectez-vous de nouveau."
-          : "Déconnexion incomplète : la session n’a peut-être pas été fermée sur le serveur. Reconnectez-vous, puis révoquez les autres sessions dans les paramètres.",
+      message: `Déconnexion incomplète : ${steps.join(" ; ")}.`,
     });
   }
 }

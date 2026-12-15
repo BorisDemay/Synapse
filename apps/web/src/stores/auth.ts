@@ -33,6 +33,36 @@ export class AuthError extends Error {
   }
 }
 
+/**
+ * Errors a native bridge returns from logout when it cannot remove its session
+ * copy (`LOGOUT_FORGET_FAILED` and `LOGOUT_FORGET_AND_REVOKE_FAILED` in
+ * `crates/synapse-instance-bridge`): the second also means the server did not
+ * confirm the logout.
+ */
+const NATIVE_FORGET_FAILED = "unable to forget the remembered session";
+const NATIVE_FORGET_AND_REVOKE_FAILED =
+  "unable to forget the remembered session or confirm the logout";
+
+/**
+ * Logout that could not finish everywhere. `local`: this device kept some
+ * session data. `server`: the revocation may not have reached the server.
+ */
+export class LogoutIncompleteError extends Error {
+  readonly local: boolean;
+  readonly server: boolean;
+
+  constructor({ local, server }: { local: boolean; server: boolean }) {
+    super(
+      [server && "Logout failed", local && "Local sign-out incomplete"]
+        .filter(Boolean)
+        .join("; "),
+    );
+    this.name = "LogoutIncompleteError";
+    this.local = local;
+    this.server = server;
+  }
+}
+
 interface RegisterInput {
   email: string;
   invitationToken?: string;
@@ -248,24 +278,46 @@ export const useAuthStore = defineStore("auth", {
       this.isAdmin = false;
       this.storageHealth = null;
       // A local cleanup failure must not skip the server revocation, which
-      // also makes the native shells forget their remembered session.
-      const cleanup = await Promise.allSettled([
-        userId ? clearUserUnlockMaterial(userId) : Promise.resolve(),
-        clearRememberedSession(),
-      ]);
-      if (!local) {
-        const response = await fetch("/auth/logout", {
-          credentials: "include",
-          headers: csrfHeaders(),
-          method: "POST",
-        });
-        // 401: the server already holds the session for gone.
-        if (!response.ok && response.status !== 401) {
-          throw new Error("Logout failed");
+      // also makes the native shells forget their remembered session. Each
+      // step runs on its own so one failure cannot hide another.
+      let localFailed = false;
+      const steps = [
+        () => (userId ? clearUserUnlockMaterial(userId) : undefined),
+        () => clearRememberedSession(),
+      ];
+      for (const step of steps) {
+        try {
+          await step();
+        } catch {
+          localFailed = true;
         }
       }
-      if (cleanup.some((result) => result.status === "rejected")) {
-        throw new Error("Local sign-out incomplete");
+      let serverFailed = false;
+      if (!local) {
+        try {
+          const response = await fetch("/auth/logout", {
+            credentials: "include",
+            headers: csrfHeaders(),
+            method: "POST",
+          });
+          // 401: the server already holds the session for gone.
+          serverFailed = !response.ok && response.status !== 401;
+        } catch (error) {
+          if (error === NATIVE_FORGET_FAILED) {
+            localFailed = true;
+          } else if (error === NATIVE_FORGET_AND_REVOKE_FAILED) {
+            localFailed = true;
+            serverFailed = true;
+          } else {
+            serverFailed = true;
+          }
+        }
+      }
+      if (localFailed || serverFailed) {
+        throw new LogoutIncompleteError({
+          local: localFailed,
+          server: serverFailed,
+        });
       }
     },
     async changePassword(currentPassword: string, newPassword: string) {

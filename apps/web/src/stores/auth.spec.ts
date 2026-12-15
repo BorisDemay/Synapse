@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as offlineCache from "../offline/cache";
 import { rememberSessionUser, resetOfflineDbHandle } from "../offline/cache";
-import { useAuthStore } from "./auth";
+import { LogoutIncompleteError, useAuthStore } from "./auth";
 import { useVaultStore } from "./vault";
 
 describe("auth store", () => {
@@ -275,6 +275,46 @@ describe("auth store", () => {
 
     await expect(auth.logout()).resolves.toBeUndefined();
     expect(auth.isAuthenticated).toBe(false);
+  });
+
+  it("reports both failures when cleanup and the server logout fail", async () => {
+    vi.mocked(fetch).mockRejectedValue(new TypeError("offline"));
+    const failure = vi
+      .spyOn(offlineCache, "clearUserUnlockMaterial")
+      .mockRejectedValueOnce(new Error("IndexedDB unavailable"));
+    const auth = useAuthStore();
+    auth.isAuthenticated = true;
+    auth.userId = "0198e5de-1111-7222-8333-444455556666";
+
+    const error = await auth.logout().catch((reason: unknown) => reason);
+
+    expect(error).toBeInstanceOf(LogoutIncompleteError);
+    expect(error).toMatchObject({ local: true, server: true });
+    failure.mockRestore();
+  });
+
+  it("treats the native bridge failing to forget its session as a local failure", async () => {
+    vi.mocked(fetch).mockRejectedValue(
+      "unable to forget the remembered session",
+    );
+    const auth = useAuthStore();
+    auth.isAuthenticated = true;
+
+    const error = await auth.logout().catch((reason: unknown) => reason);
+
+    expect(error).toMatchObject({ local: true, server: false });
+  });
+
+  it("treats a native double failure as both local and server", async () => {
+    vi.mocked(fetch).mockRejectedValue(
+      "unable to forget the remembered session or confirm the logout",
+    );
+    const auth = useAuthStore();
+    auth.isAuthenticated = true;
+
+    const error = await auth.logout().catch((reason: unknown) => reason);
+
+    expect(error).toMatchObject({ local: true, server: true });
   });
 
   it("removes decrypted notes from memory even when server logout fails", async () => {
