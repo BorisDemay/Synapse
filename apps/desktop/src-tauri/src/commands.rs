@@ -1,74 +1,15 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
-use crate::http::{InstanceClient, SynapseRequest, SynapseResponse};
+use crate::http::{SynapseRequest, SynapseResponse};
 use crate::local_folder::{FolderEntry, LocalFolderMirror, default_folder_path};
 
-/// Native boundary for the shared web client.
-///
-/// The webview has no filesystem or arbitrary HTTP permission.  It can only
-/// configure one validated Synapse instance and invoke the closed request enum
-/// from `http.rs`. The session cookie stays in Rust; a remembered device may
-/// persist that opaque token in the application data directory, never in Vue.
-pub struct VaultCommands {
-    http: Mutex<Option<Arc<InstanceClient>>>,
-}
-
-impl VaultCommands {
-    pub fn new() -> Self {
-        Self {
-            http: Mutex::new(None),
-        }
-    }
-
-    fn http_client(&self) -> Result<Arc<InstanceClient>, String> {
-        self.http
-            .lock()
-            .map_err(|_| "instance client is unavailable".to_owned())?
-            .clone()
-            .ok_or_else(|| "instance url is not configured".to_owned())
-    }
-
-    pub fn instance_origin(&self) -> Result<String, String> {
-        self.http_client().map(|client| client.origin())
-    }
-
-    pub fn set_instance_url(&self, url: String) -> Result<String, String> {
-        self.set_instance_url_with_session_store(url, None)
-    }
-
-    pub fn set_instance_url_with_session_store(
-        &self,
-        url: String,
-        store: Option<PathBuf>,
-    ) -> Result<String, String> {
-        let client = InstanceClient::connect_with_session_store(&url, store)?;
-        let origin = client.origin();
-        *self
-            .http
-            .lock()
-            .map_err(|_| "instance client is unavailable".to_owned())? = Some(Arc::new(client));
-        Ok(origin)
-    }
-
-    pub async fn synapse_request(
-        &self,
-        request: SynapseRequest,
-    ) -> Result<SynapseResponse, String> {
-        self.http_client()?.bridge_request(request).await
-    }
-}
-
-impl Default for VaultCommands {
-    fn default() -> Self {
-        Self::new()
-    }
-}
+/// Native boundary for the shared web client, see `synapse_instance_bridge`.
+pub type VaultCommands = synapse_instance_bridge::InstanceBridge;
 
 #[tauri::command]
 pub fn set_instance_url(
@@ -80,7 +21,7 @@ pub fn set_instance_url(
         .path()
         .app_data_dir()
         .ok()
-        .map(|dir| dir.join("remembered-session"));
+        .map(|dir| synapse_instance_bridge::remembered_session_path(&dir));
     commands.set_instance_url_with_session_store(url, store)
 }
 

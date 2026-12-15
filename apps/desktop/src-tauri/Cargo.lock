@@ -3578,20 +3578,31 @@ dependencies = [
 name = "synapse-desktop"
 version = "0.1.0"
 dependencies = [
- "reqwest 0.12.28",
  "serde",
  "serde_json",
  "synapse-core",
  "synapse-crypto",
+ "synapse-instance-bridge",
  "synapse-local-store",
- "synapse-protocol",
- "synapse-sync",
  "synapse-vault-service",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-updater",
  "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "synapse-instance-bridge"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "synapse-core",
+ "synapse-protocol",
  "tokio",
  "url",
 ]
@@ -3610,18 +3621,6 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
- "uuid",
-]
-
-[[package]]
-name = "synapse-sync"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
- "synapse-core",
- "synapse-local-store",
- "synapse-protocol",
  "uuid",
 ]
 
