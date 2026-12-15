@@ -12,3 +12,4 @@ pub mod bridge;
 pub mod http;
 
 pub use bridge::{InstanceBridge, remembered_session_path};
+pub use http::TransportPolicy;

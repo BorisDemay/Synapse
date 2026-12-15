@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::http::{InstanceClient, SynapseRequest, SynapseResponse};
+use crate::http::{InstanceClient, SynapseRequest, SynapseResponse, TransportPolicy};
 
 /// File name, inside the application data directory, of the remembered
 /// session. [`InstanceClient`] derives one origin-bound file from it.
@@ -15,12 +15,19 @@ pub fn remembered_session_path(app_data_dir: &Path) -> PathBuf {
 /// Holds the single configured instance client of a native shell.
 pub struct InstanceBridge {
     http: Mutex<Option<Arc<InstanceClient>>>,
+    policy: TransportPolicy,
 }
 
 impl InstanceBridge {
+    /// Desktop bridge: HTTPS, or HTTP on localhost.
     pub fn new() -> Self {
+        Self::with_policy(TransportPolicy::Desktop)
+    }
+
+    pub fn with_policy(policy: TransportPolicy) -> Self {
         Self {
             http: Mutex::new(None),
+            policy,
         }
     }
 
@@ -45,7 +52,7 @@ impl InstanceBridge {
         url: String,
         store: Option<PathBuf>,
     ) -> Result<String, String> {
-        let client = InstanceClient::connect_with_session_store(&url, store)?;
+        let client = InstanceClient::connect_with_policy(&url, store, self.policy)?;
         let origin = client.origin();
         *self
             .http

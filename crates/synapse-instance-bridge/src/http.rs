@@ -28,7 +28,7 @@ pub struct SessionList {
     pub sessions: Vec<SessionListItem>,
 }
 
-/// Closed request set exposed to the desktop webview.  This deliberately is
+/// Closed request set exposed to the native webviews.  This deliberately is
 /// not a generic HTTP proxy: every variant maps to one documented Synapse API
 /// operation and credentials remain in this Rust process.
 #[derive(Debug, Deserialize, Serialize)]
@@ -122,6 +122,46 @@ pub struct SynapseResponse {
     pub status: u16,
 }
 
+/// Which instance URLs a native shell may reach.
+///
+/// The policy is enforced here, in Rust: Android's network security config
+/// governs the WebView and Java stacks, not this `reqwest` client.
+/// There is no default: each shell names its policy explicitly.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransportPolicy {
+    /// HTTPS, or plain HTTP to `localhost` or `127.0.0.1` for a local instance.
+    Desktop,
+    /// HTTPS only: on a phone, any installed app can listen on a loopback
+    /// port and would receive credentials and serve forged envelopes.
+    MobileRelease,
+    /// HTTPS, or exactly `http://127.0.0.1:3000`, the development API that
+    /// `adb reverse` forwards from the workstation.
+    MobileDebug,
+}
+
+impl TransportPolicy {
+    fn check(self, base: &Url) -> Result<(), String> {
+        if base.scheme() == "https" {
+            return Ok(());
+        }
+        let host = base.host_str().unwrap_or_default();
+        let http = base.scheme() == "http";
+        match self {
+            Self::Desktop if http && (host == "127.0.0.1" || host == "localhost") => Ok(()),
+            Self::Desktop => Err("instance url must be https (or http on localhost)".to_owned()),
+            Self::MobileDebug
+                if http
+                    && host == "127.0.0.1"
+                    && base.port() == Some(3000)
+                    && base.path() == "/" =>
+            {
+                Ok(())
+            }
+            Self::MobileDebug | Self::MobileRelease => Err("instance url must be https".to_owned()),
+        }
+    }
+}
+
 pub struct InstanceClient {
     client: reqwest::Client,
     base: Url,
@@ -135,6 +175,14 @@ impl InstanceClient {
     }
 
     pub fn connect_with_session_store(raw: &str, store: Option<PathBuf>) -> Result<Self, String> {
+        Self::connect_with_policy(raw, store, TransportPolicy::Desktop)
+    }
+
+    pub fn connect_with_policy(
+        raw: &str,
+        store: Option<PathBuf>,
+        policy: TransportPolicy,
+    ) -> Result<Self, String> {
         let base = Url::parse(raw.trim()).map_err(|_| "invalid instance url".to_owned())?;
         if !base.username().is_empty()
             || base.password().is_some()
@@ -144,11 +192,7 @@ impl InstanceClient {
         {
             return Err("invalid instance url".into());
         }
-        let host = base.host_str().unwrap_or_default();
-        let localhost = host == "127.0.0.1" || host == "localhost";
-        if base.scheme() != "https" && !(base.scheme() == "http" && localhost) {
-            return Err("instance url must be https (or http on localhost)".to_owned());
-        }
+        policy.check(&base)?;
         let origin = base.origin().ascii_serialization();
         let store = store.map(|path| {
             // Legacy unbound tokens are never reused. Each origin owns its file,
@@ -999,6 +1043,105 @@ mod tests {
         let request = server.await.unwrap();
         assert!(request.starts_with(&format!("POST /v1/vaults/{VAULT}/operations HTTP/1.1")));
         assert!(request.contains(&format!("\"vault_id\":\"{VAULT}\"")));
+    }
+
+    #[test]
+    fn desktop_policy_keeps_https_and_local_http() {
+        use super::TransportPolicy::Desktop;
+        for url in [
+            "https://notes.example.test",
+            "http://127.0.0.1:3000",
+            "http://localhost:8080",
+        ] {
+            assert!(
+                InstanceClient::connect_with_policy(url, None, Desktop).is_ok(),
+                "{url}"
+            );
+        }
+        assert!(
+            InstanceClient::connect_with_policy("http://notes.example.test", None, Desktop)
+                .is_err()
+        );
+        assert!(InstanceClient::connect("http://127.0.0.1:3000").is_ok());
+    }
+
+    #[test]
+    fn mobile_release_policy_refuses_every_plain_http_instance() {
+        use super::TransportPolicy::MobileRelease;
+        assert!(
+            InstanceClient::connect_with_policy("https://notes.example.test", None, MobileRelease)
+                .is_ok()
+        );
+        for url in [
+            "http://127.0.0.1:3000",
+            "http://localhost:3000",
+            "http://[::1]:3000",
+            "http://notes.example.test",
+        ] {
+            assert_eq!(
+                InstanceClient::connect_with_policy(url, None, MobileRelease)
+                    .err()
+                    .as_deref(),
+                Some("instance url must be https"),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn mobile_debug_policy_allows_only_the_forwarded_development_port() {
+        use super::TransportPolicy::MobileDebug;
+        for url in ["https://notes.example.test", "http://127.0.0.1:3000"] {
+            assert!(
+                InstanceClient::connect_with_policy(url, None, MobileDebug).is_ok(),
+                "{url}"
+            );
+        }
+        for url in [
+            "http://127.0.0.1:3001",
+            "http://127.0.0.1",
+            "http://localhost:3000",
+            "http://10.0.2.2:3000",
+            "http://127.0.0.1:3000/prefix/",
+        ] {
+            assert!(
+                InstanceClient::connect_with_policy(url, None, MobileDebug).is_err(),
+                "{url}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mobile_bridge_rejects_plain_http_before_any_session_is_restored() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("remembered-session");
+        // Accepting a URL first deletes the legacy unbound file at `path`, then
+        // reads the origin-bound one. A rejected URL must touch neither.
+        std::fs::write(&path, "legacy-sentinel").unwrap();
+        let bound = path.with_extension(format!(
+            "{}.json",
+            synapse_core::ContentHash::from_bytes(b"http://127.0.0.1:3000")
+        ));
+        persist_remembered_session(&bound, "http://127.0.0.1:3000", "synthetic-session-token")
+            .unwrap();
+        let bridge = crate::InstanceBridge::with_policy(super::TransportPolicy::MobileRelease);
+        assert!(
+            bridge
+                .set_instance_url_with_session_store(
+                    "http://127.0.0.1:3000".into(),
+                    Some(path.clone())
+                )
+                .is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "legacy-sentinel");
+        assert_eq!(
+            load_remembered_session(&bound, "http://127.0.0.1:3000").as_deref(),
+            Some("synthetic-session-token")
+        );
+        assert_eq!(
+            bridge.instance_origin().unwrap_err(),
+            "instance url is not configured"
+        );
     }
 
     #[test]
