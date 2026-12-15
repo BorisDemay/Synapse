@@ -5,6 +5,7 @@ blocks the stop and hands the error back to the agent."""
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,12 +20,27 @@ if payload.get("stop_hook_active"):
 
 root = Path(os.environ.get("CLAUDE_PROJECT_DIR", payload.get("cwd", "."))).resolve()
 env = dict(os.environ)
-for extra in ("/root/.nvm/versions/node/v22.23.2/bin", "/root/.cargo/bin"):
-    if Path(extra).is_dir():
-        env["PATH"] = f"{extra}:{env.get('PATH', '')}"
-if Path("/root/.rustup").is_dir():
-    env.setdefault("RUSTUP_HOME", "/root/.rustup")
-    env.setdefault("CARGO_HOME", "/root/.cargo")
+
+
+def executable(path):
+    return path.is_file() and os.access(path, os.X_OK)
+
+
+# Each toolchain falls back to root's install only when the current user has
+# none: root's crate cache is unreadable or stale for other users, which breaks
+# `cargo check --offline`.
+user_cargo = Path.home() / ".cargo" / "bin"
+if executable(user_cargo / "cargo"):
+    env["PATH"] = f"{user_cargo}:{env.get('PATH', '')}"
+elif not shutil.which("cargo", path=env.get("PATH")):
+    if Path("/root/.cargo/bin").is_dir():
+        env["PATH"] = f"/root/.cargo/bin:{env.get('PATH', '')}"
+    if Path("/root/.rustup").is_dir():
+        env.setdefault("RUSTUP_HOME", "/root/.rustup")
+        env.setdefault("CARGO_HOME", "/root/.cargo")
+root_node = Path("/root/.nvm/versions/node/v22.23.2/bin")
+if not shutil.which("pnpm", path=env.get("PATH")) and root_node.is_dir():
+    env["PATH"] = f"{root_node}:{env.get('PATH', '')}"
 
 
 def git(*args):

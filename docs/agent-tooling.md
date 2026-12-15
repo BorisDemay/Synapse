@@ -32,7 +32,7 @@ Les fichiers sous `skills/` sont des procédures versionnées du projet. Ils ne 
 
 Activation, une fois par clone, depuis la copie principale : `git config core.hooksPath "$PWD/.githooks"`. Le chemin absolu fait exécuter le même hook à tous les worktrees, même sur une branche qui ne contient pas encore `.githooks/`. Une modification par `--amend` n’est relue que pour les changements ajoutés. `cherry-pick`, `rebase`, `am` et `revert` n’exécutent pas `pre-commit` : leurs *commits* ne sont pas relus. Une revue prend environ une minute : lancer le *commit* avec un délai d’exécution d’au moins 15 minutes. Tests des hooks : `python3 -m unittest discover -s .claude/hooks`. Ces hooks supposent un agent coopératif : ils empêchent les contournements accidentels, pas un contournement délibéré (par exemple `GIT_CONFIG_COUNT` ou `GIT_CONFIG_PARAMETERS` dans l’environnement, ou un alias Git de `commit` appelé avec `-n`).
 
-Les hooks utilisent `python3` et ajoutent les toolchains installées sous `/root` au `PATH` lorsqu’elles existent. Le hook `PreToolUse` ne couvre pas les écritures faites via le shell.
+Les hooks utilisent `python3`. `stop-checks.py` prend d’abord la toolchain de l’utilisateur courant (`~/.cargo/bin`, ou `cargo` et `pnpm` déjà dans le `PATH`) et ne se rabat sur celles installées sous `/root` que si elle manque : le cache de crates de root est illisible ou périmé pour un autre utilisateur. Le hook `PreToolUse` ne couvre pas les écritures faites via le shell.
 
 Si `npx` n’est pas dans le `PATH` du processus Claude Code, enregistrer Playwright MCP en portée locale (non versionnée), qui prend le pas sur `.mcp.json` :
 
