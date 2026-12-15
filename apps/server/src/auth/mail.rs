@@ -179,3 +179,38 @@ pub fn mailer_from_env() -> std::sync::Arc<dyn Mailer> {
         std::sync::Arc::new(DirectoryMailer::new("/tmp/synapse-mail"))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::SmtpMailer;
+
+    #[tokio::test]
+    async fn documented_smtp_urls_build_a_mailer() {
+        for url in [
+            "smtp://user:secret@mail.example.test:587?tls=required",
+            "smtps://user:secret@mail.example.test:465",
+            "smtp://mail.example.test:25",
+        ] {
+            assert!(
+                SmtpMailer::from_env(url, "synapse@example.test").is_some(),
+                "{url}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn smtp_urls_lettre_rejects_build_no_mailer() {
+        // Since lettre 0.11.26: unknown parameters, a repeated `tls` and a
+        // fragment are refused instead of ignored.
+        for url in [
+            "smtp://mail.example.test:587?tls=required&unknown=1",
+            "smtp://mail.example.test:587?tls=required&tls=none",
+            "smtp://mail.example.test:587?tls=required#fragment",
+        ] {
+            assert!(
+                SmtpMailer::from_env(url, "synapse@example.test").is_none(),
+                "{url}"
+            );
+        }
+    }
+}

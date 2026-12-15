@@ -69,6 +69,10 @@ SYNAPSE_SMTP_URL=smtp://utilisateur:motdepasse@serveur:587?tls=required
 SYNAPSE_MAIL_FROM=synapse@votre-domaine.tld
 ```
 
+L’URL n’accepte que le paramètre `tls`, une seule fois, et aucun fragment
+(`#…`) : depuis `lettre` 0.11.26, un paramètre inconnu, un `tls` répété ou un
+fragment rendent l’URL invalide, et le serveur démarre alors sans relais SMTP.
+
 Redémarrer la stack après modification (`docker compose up -d server`). Les liens
 d’invitation et d’activation expirent après 24 heures.
 
