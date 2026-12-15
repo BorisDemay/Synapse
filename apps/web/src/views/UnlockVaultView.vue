@@ -16,6 +16,7 @@ import Password from "primevue/password";
 import { ThemeToggle } from "@synapse/ui";
 
 import { isTrustedDeviceSupported } from "../crypto/trusted-device";
+import { clientCapabilities } from "../platform/capabilities";
 import { parseWrappedVaultKey, unlockVaultKey } from "../crypto/vault-key";
 import { safeInternalRedirect } from "../navigation/safe-redirect";
 import { useVaultStore } from "../stores/vault";
@@ -62,12 +63,15 @@ async function discover(): Promise<void> {
     if (
       hasTrustedDevice.value &&
       trustedDeviceSupported.value &&
+      clientCapabilities.automaticTrustedUnlock &&
       !vault.shouldSkipTrustedUnlock()
     ) {
       try {
-        await vault.unlockWithTrustedDevice(vaultId.value);
-        await router.push(redirectTarget());
-        return;
+        if (await vault.unlockWithTrustedDevice(vaultId.value)) {
+          await router.push(redirectTarget());
+          return;
+        }
+        hasTrustedDevice.value = false;
       } catch {
         error.value =
           "L’appareil de confiance n’a pas pu déverrouiller le coffre. Utilisez votre phrase.";
@@ -88,6 +92,28 @@ onMounted(() => {
   trustedDeviceSupported.value = isTrustedDeviceSupported();
   void discover();
 });
+
+/** Explicit trusted-device unlock, for shells that never unlock unprompted. */
+async function unlockWithThisDevice(): Promise<void> {
+  // A manual lock asks for the passphrase until it is entered again.
+  if (busy.value || !vaultId.value || vault.shouldSkipTrustedUnlock()) return;
+  error.value = "";
+  busy.value = true;
+  try {
+    if (!(await vault.unlockWithTrustedDevice(vaultId.value))) {
+      hasTrustedDevice.value = false;
+      error.value =
+        "Cet appareil n’est plus de confiance. Utilisez votre phrase.";
+      return;
+    }
+    await router.push(redirectTarget());
+  } catch {
+    error.value =
+      "L’appareil de confiance n’a pas pu déverrouiller le coffre. Utilisez votre phrase.";
+  } finally {
+    busy.value = false;
+  }
+}
 
 async function retryDiscovery(): Promise<void> {
   if (busy.value) return;
@@ -250,6 +276,21 @@ async function continueToVault(): Promise<void> {
             <li>Créez un coffre protégé par votre phrase de déchiffrement.</li>
             <li>Rédigez votre première note, chiffrée sur cet appareil.</li>
           </ol>
+          <Button
+            v-if="
+              mode === 'unlock' &&
+              hasTrustedDevice &&
+              trustedDeviceSupported &&
+              !clientCapabilities.automaticTrustedUnlock &&
+              !vault.shouldSkipTrustedUnlock()
+            "
+            class="trusted-device-unlock"
+            data-test="trusted-device-unlock"
+            label="Déverrouiller avec cet appareil"
+            :loading="busy"
+            :disabled="busy"
+            @click="unlockWithThisDevice"
+          />
           <form class="form-stack" @submit.prevent="submit">
             <label v-if="mode === 'create' && isLocalFolderSupported()">
               Dossier Markdown local

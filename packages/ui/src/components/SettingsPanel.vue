@@ -47,6 +47,7 @@ const props = withDefaults(
     deviceTrusted: boolean;
     errorMessage?: string;
     exportSupported?: boolean;
+    importSupported?: boolean;
     /** Dossier où la plateforme écrit la copie Markdown en clair (desktop). */
     localFolderError?: string;
     localFolderPath?: string;
@@ -63,6 +64,7 @@ const props = withDefaults(
     accountEmail: "",
     errorMessage: "",
     exportSupported: true,
+    importSupported: true,
     localFolderError: "",
     localFolderPath: "",
     localFolderSupported: false,
@@ -688,30 +690,32 @@ function selectInvitationLink(event: Event) {
                 Exporter les notes en Markdown
               </button>
             </template>
-            <p>
-              Importe une archive ZIP de notes Markdown dans le coffre. Chaque
-              fichier est chiffré avant d’entrer dans le coffre.
-            </p>
-            <button
-              class="settings-action"
-              type="button"
-              aria-label="Importer un ZIP Markdown (.zip)"
-              @click="emit('importZip')"
-            >
-              Importer un ZIP Markdown (.zip)
-            </button>
-            <p>
-              Importe un dossier Markdown local dans le coffre. Chaque fichier
-              est chiffré avant d’entrer dans le coffre.
-            </p>
-            <button
-              class="settings-action"
-              type="button"
-              aria-label="Importer un dossier Markdown"
-              @click="emit('importFolder')"
-            >
-              Importer un dossier Markdown
-            </button>
+            <template v-if="importSupported">
+              <p>
+                Importe une archive ZIP de notes Markdown dans le coffre. Chaque
+                fichier est chiffré avant d’entrer dans le coffre.
+              </p>
+              <button
+                class="settings-action"
+                type="button"
+                aria-label="Importer un ZIP Markdown (.zip)"
+                @click="emit('importZip')"
+              >
+                Importer un ZIP Markdown (.zip)
+              </button>
+              <p>
+                Importe un dossier Markdown local dans le coffre. Chaque fichier
+                est chiffré avant d’entrer dans le coffre.
+              </p>
+              <button
+                class="settings-action"
+                type="button"
+                aria-label="Importer un dossier Markdown"
+                @click="emit('importFolder')"
+              >
+                Importer un dossier Markdown
+              </button>
+            </template>
             <div
               v-if="localFolderSupported"
               class="settings-subsection"

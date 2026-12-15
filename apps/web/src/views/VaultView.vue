@@ -6,6 +6,7 @@ import {
   mirrorVaultSnapshot,
 } from "../platform/local-folder";
 import DeletedItemsPanel from "./DeletedItemsPanel.vue";
+import { clientCapabilities } from "../platform/capabilities";
 import QuickAssistantPrompt from "../components/QuickAssistantPrompt.vue";
 import {
   AiChat,
@@ -296,52 +297,58 @@ const searchResults = computed(() =>
   searchLocalNotes(queryNotes.value, searchQuery.value),
 );
 
-const paletteCommands = computed<PaletteCommand[]>(() => [
-  ...recentNotes.value.slice(0, 5).map((note) => ({
-    category: "Récents",
-    hint: note.path,
-    id: `recent-note:${note.id}`,
-    label: note.label,
-  })),
-  ...vault.preferences.savedSearches.slice(0, 5).map((search) => ({
-    category: "Recherches sauvegardées",
-    hint: search.query,
-    id: `saved-search:${search.id}`,
-    label: search.label,
-  })),
-  { category: "Créer", id: "new-note", label: "Nouvelle note" },
-  {
-    category: "Créer",
-    id: "quick-assistant",
-    label: "Prompt rapide à l’assistant",
-    hint: "Ctrl+Alt+K",
-  },
-  { category: "Créer", id: "new-folder", label: "Nouveau dossier" },
-  {
-    category: "Créer",
-    id: "from-template",
-    label: "Créer une note depuis un modèle",
-  },
-  {
-    category: "Importer / exporter",
-    id: "import",
-    label: "Importer un ZIP ou un dossier Markdown",
-  },
-  { category: "Importer / exporter", id: "export", label: "Exporter Markdown" },
-  { category: "Affichage", id: "settings", label: "Paramètres" },
-  { category: "Affichage", id: "theme", label: "Basculer le thème" },
-  {
-    category: "Affichage",
-    id: "toggle-sidebar",
-    label: "Afficher ou masquer la barre latérale",
-  },
-  {
-    category: "Affichage",
-    id: "toggle-compact",
-    label: "Afficher ou masquer les titres de section",
-  },
-  { category: "Sécurité", id: "lock", label: "Verrouiller le coffre" },
-]);
+const paletteCommands = computed<PaletteCommand[]>(() =>
+  [
+    ...recentNotes.value.slice(0, 5).map((note) => ({
+      category: "Récents",
+      hint: note.path,
+      id: `recent-note:${note.id}`,
+      label: note.label,
+    })),
+    ...vault.preferences.savedSearches.slice(0, 5).map((search) => ({
+      category: "Recherches sauvegardées",
+      hint: search.query,
+      id: `saved-search:${search.id}`,
+      label: search.label,
+    })),
+    { category: "Créer", id: "new-note", label: "Nouvelle note" },
+    {
+      category: "Créer",
+      id: "quick-assistant",
+      label: "Prompt rapide à l’assistant",
+      hint: "Ctrl+Alt+K",
+    },
+    { category: "Créer", id: "new-folder", label: "Nouveau dossier" },
+    {
+      category: "Créer",
+      id: "from-template",
+      label: "Créer une note depuis un modèle",
+    },
+    {
+      category: "Importer / exporter",
+      id: "import",
+      label: "Importer un ZIP ou un dossier Markdown",
+    },
+    {
+      category: "Importer / exporter",
+      id: "export",
+      label: "Exporter Markdown",
+    },
+    { category: "Affichage", id: "settings", label: "Paramètres" },
+    { category: "Affichage", id: "theme", label: "Basculer le thème" },
+    {
+      category: "Affichage",
+      id: "toggle-sidebar",
+      label: "Afficher ou masquer la barre latérale",
+    },
+    {
+      category: "Affichage",
+      id: "toggle-compact",
+      label: "Afficher ou masquer les titres de section",
+    },
+    { category: "Sécurité", id: "lock", label: "Verrouiller le coffre" },
+  ].filter((command) => commandAvailable(command.id)),
+);
 
 const allTags = computed(() => uniqueTags(queryNotes.value));
 
@@ -591,6 +598,15 @@ async function closeMobileNavigation() {
   await shell.value?.closeNavigation();
 }
 
+/** Commands a native shell may have turned off (ADR 0027). */
+function commandAvailable(id: string): boolean {
+  if (id === "quick-assistant") return clientCapabilities.assistant;
+  if (id === "import" || id === "export") {
+    return clientCapabilities.plaintextTransfer;
+  }
+  return true;
+}
+
 function closeNoteTools() {
   assistantOpen.value = false;
   noteHistoryOpen.value = false;
@@ -604,6 +620,7 @@ function toggleNoteTools(tool: "relations" | "assistant") {
       assistantOpen.value = false;
     }
   } else {
+    if (!clientCapabilities.assistant) return;
     assistantOpen.value = !assistantOpen.value;
     if (assistantOpen.value) {
       noteHistoryOpen.value = false;
@@ -665,6 +682,7 @@ function isSafePreviewType(contentType: string): boolean {
 }
 
 function attachNote(id: string) {
+  if (!clientCapabilities.assistant) return;
   assistant.attachNote(id);
   noteHistoryOpen.value = false;
   assistantOpen.value = true;
@@ -716,7 +734,7 @@ async function sendAssistant(prompt: string) {
 }
 
 function openQuickAssistant() {
-  if (vault.isUnlocked) {
+  if (vault.isUnlocked && clientCapabilities.assistant) {
     quickAssistantOpen.value = true;
     void assistant.refreshModelsIfStale();
   }
@@ -736,6 +754,7 @@ function isAnotherModalOpen(): boolean {
 
 function toggleQuickAssistantFromShortcut(event: KeyboardEvent) {
   if (
+    !clientCapabilities.assistant ||
     !(event.ctrlKey || event.metaKey) ||
     !event.altKey ||
     event.shiftKey ||
@@ -1258,7 +1277,7 @@ async function save(nextContent = content.value) {
 }
 
 async function onOnline() {
-  void assistant.refreshModelsIfStale();
+  if (clientCapabilities.assistant) void assistant.refreshModelsIfStale();
   await vault.synchronize();
 }
 
@@ -1361,7 +1380,9 @@ async function loadAccountSettings() {
     const listed = await auth.listSessions();
     accountEmail.value = listed.email;
     sessions.value = listed.sessions;
-    if (auth.isAdmin) users.value = await auth.listUsers();
+    if (auth.isAdmin && clientCapabilities.administration) {
+      users.value = await auth.listUsers();
+    }
   } catch {
     settingsError.value = "Impossible de charger les sessions.";
   }
@@ -1467,6 +1488,8 @@ async function chooseLocalFolder() {
 }
 
 async function exportNotes() {
+  // Plaintext leaves the vault only where the shell allows it (ADR 0027).
+  if (!clientCapabilities.plaintextTransfer) return;
   settingsError.value = "";
   try {
     await save();
@@ -1488,10 +1511,12 @@ async function exportNotes() {
 }
 
 function requestImport() {
+  if (!clientCapabilities.plaintextTransfer) return;
   importInput.value?.click();
 }
 
 function requestFolderImport() {
+  if (!clientCapabilities.plaintextTransfer) return;
   importFolderInput.value?.click();
 }
 
@@ -1722,8 +1747,16 @@ const noteMenuItems = computed<MarkdownMenuItem[]>(() => {
       checked: pinned,
     },
     { type: "separator" },
-    { type: "item", id: "export-pdf", label: "Exporter en PDF" },
-    { type: "item", id: "export-markdown", label: "Exporter en Markdown" },
+    ...(clientCapabilities.plaintextTransfer
+      ? ([
+          { type: "item", id: "export-pdf", label: "Exporter en PDF" },
+          {
+            type: "item",
+            id: "export-markdown",
+            label: "Exporter en Markdown",
+          },
+        ] as const)
+      : []),
     { type: "item", id: "copy-link", label: "Copier le lien de la note" },
     { type: "item", id: "copy-wikilink", label: "Copier le wikilink" },
     { type: "item", id: "duplicate", label: "Dupliquer la note" },
@@ -1740,6 +1773,7 @@ function noteLabel(id: string): string {
 /** Téléchargement local d'un PDF produit en mémoire : le contenu ne quitte
  * jamais le client (condition E2EE) et aucune boîte d'impression ne s'ouvre. */
 function exportNotePdf(id: string) {
+  if (!clientCapabilities.plaintextTransfer) return;
   const note = vault.notes.get(id);
   if (!note) return;
   const label = noteLabel(id);
@@ -1752,6 +1786,7 @@ function exportNotePdf(id: string) {
 
 /** Téléchargement Markdown : Blob local + lien de téléchargement, sans réseau. */
 function downloadNoteMarkdown(id: string) {
+  if (!clientCapabilities.plaintextTransfer) return;
   const note = vault.notes.get(id);
   if (!note) return;
   const blob = new Blob([note.content], {
@@ -1910,7 +1945,7 @@ function refreshBlobUrls() {
 }
 
 function checkAssistantCatalog() {
-  void assistant.refreshModelsIfStale();
+  if (clientCapabilities.assistant) void assistant.refreshModelsIfStale();
 }
 let catalogRefreshTimer: number | undefined;
 
@@ -1925,7 +1960,7 @@ onMounted(() => {
   if (navigator.onLine) {
     void vault.synchronize();
   }
-  if (vault.isUnlocked) {
+  if (vault.isUnlocked && clientCapabilities.assistant) {
     void assistant.restore();
   }
   void auth.refreshStorageHealth();
@@ -2034,7 +2069,7 @@ watch(
   () => vault.isUnlocked,
   (unlocked) => {
     if (unlocked) {
-      void assistant.restore();
+      if (clientCapabilities.assistant) void assistant.restore();
       return;
     }
     draftBaseRevision.value = null;
@@ -2329,6 +2364,7 @@ watch(settingsOpen, (open) => {
             >{{ saveStatusLabel }}</span
           >
           <button
+            v-if="clientCapabilities.assistant"
             class="workspace-tool"
             type="button"
             :aria-pressed="assistantOpen"
@@ -2437,10 +2473,11 @@ watch(settingsOpen, (open) => {
           aria-labelledby="empty-state-title"
         >
           <h2 id="empty-state-title">Votre coffre est prêt</h2>
-          <p>
+          <p v-if="clientCapabilities.plaintextTransfer">
             L’éditeur est déjà ouvert : écrivez votre première note ou importez
             un coffre Markdown existant.
           </p>
+          <p v-else>L’éditeur est déjà ouvert : écrivez votre première note.</p>
           <div class="vault-empty-actions">
             <button
               class="workspace-tool"
@@ -2451,6 +2488,7 @@ watch(settingsOpen, (open) => {
               Écrire
             </button>
             <button
+              v-if="clientCapabilities.plaintextTransfer"
               class="workspace-tool"
               data-test="empty-state-import"
               type="button"
@@ -2644,8 +2682,10 @@ watch(settingsOpen, (open) => {
     @restore="restoreDeletedItem"
   />
   <SettingsPanel
-    :admin="auth.isAdmin"
+    :admin="auth.isAdmin && clientCapabilities.administration"
     :account-email="accountEmail"
+    :export-supported="clientCapabilities.plaintextTransfer"
+    :import-supported="clientCapabilities.plaintextTransfer"
     :device-supported="deviceSupported"
     :device-trusted="deviceTrusted"
     :error-message="''"

@@ -14,6 +14,7 @@ import {
 } from "@synapse/api-client";
 import { defineStore } from "pinia";
 import { markRaw, reactive, ref } from "vue";
+import { clientCapabilities } from "../platform/capabilities";
 
 import {
   unwrapAssistantConversations,
@@ -898,6 +899,10 @@ export const useVaultStore = defineStore("vault", () => {
   }
 
   async function tryUnlockFromTrustedDevice(): Promise<boolean> {
+    // A shell that requires a gesture (ADR 0027) never unlocks unprompted.
+    if (!clientCapabilities.automaticTrustedUnlock) {
+      return false;
+    }
     if (skipTrustedUnlock.value || sessionSkipTrustedUnlock()) {
       return false;
     }
@@ -914,8 +919,7 @@ export const useVaultStore = defineStore("vault", () => {
       if (!(await hasTrustedDevice(vaultId))) {
         return false;
       }
-      await unlockWithTrustedDevice(vaultId);
-      return true;
+      return await unlockWithTrustedDevice(vaultId);
     } catch {
       return false;
     }

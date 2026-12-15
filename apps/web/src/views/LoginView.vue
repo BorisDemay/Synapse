@@ -12,6 +12,7 @@ import { ThemeToggle } from "@synapse/ui";
 import { safeInternalRedirect } from "../navigation/safe-redirect";
 import { useAuthStore, AuthError } from "../stores/auth";
 import { useVaultStore } from "../stores/vault";
+import { clientCapabilities } from "../platform/capabilities";
 
 const auth = useAuthStore();
 const vault = useVaultStore();
@@ -44,7 +45,8 @@ async function submit() {
       await router.push(redirect ?? "/vault");
       return;
     }
-    await router.push(redirect ?? (auth.isAdmin ? "/admin" : "/unlock"));
+    const administers = auth.isAdmin && clientCapabilities.administration;
+    await router.push(redirect ?? (administers ? "/admin" : "/unlock"));
   } catch (cause) {
     password.value = "";
     if (cause instanceof AuthError) {

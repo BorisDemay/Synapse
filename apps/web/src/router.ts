@@ -5,6 +5,7 @@ import {
   type Router,
 } from "vue-router";
 
+import { clientCapabilities } from "./platform/capabilities";
 import ActivateView from "./views/ActivateView.vue";
 import AdminView from "./views/AdminView.vue";
 import LoginView from "./views/LoginView.vue";
@@ -47,10 +48,12 @@ export function createAppRouter(
   router.beforeEach((to) => {
     if (to.path === "/activate") return true;
     // An administrator account can manage users without owning an unlocked
-    // vault, so it is the default landing place instead of the unlock screen.
+    // vault, so it is the default landing place instead of the unlock screen,
+    // unless the shell turned administration off (ADR 0027).
+    const administers = auth.isAdmin && clientCapabilities.administration;
     const home = vault.isUnlocked
       ? "/vault"
-      : auth.isAdmin
+      : administers
         ? "/admin"
         : "/unlock";
     if (to.path === "/login" || to.path === "/register") {
@@ -59,10 +62,11 @@ export function createAppRouter(
       }
       return true;
     }
-    if (to.path === "/admin") {
+    // The matched record, not the raw path: /admin/ and /ADMIN match it too.
+    if (to.matched.some((record) => record.path === "/admin")) {
       if (!auth.isAuthenticated && !auth.isLocalMode)
         return { path: "/login", query: { redirect: to.fullPath } };
-      return auth.isAdmin ? true : home;
+      return administers ? true : home;
     }
     if (!auth.isAuthenticated && !auth.isLocalMode) {
       // La destination d'origine (lien profond vers une note) survit à la

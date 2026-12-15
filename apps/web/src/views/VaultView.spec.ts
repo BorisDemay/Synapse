@@ -16,6 +16,10 @@ import { LogoutIncompleteError, useAuthStore } from "../stores/auth";
 import { useVaultStore } from "../stores/vault";
 import VaultView from "./VaultView.vue";
 import { clearToasts, toasts } from "../notifications/toasts";
+import {
+  installClientCapabilities,
+  resetClientCapabilitiesForTests,
+} from "../platform/capabilities";
 
 // L'export PDF produit un fichier en mémoire puis le télécharge : jsdom ne
 // construit pas de blob, on espionne donc la fonction pour vérifier qu'aucune
@@ -65,6 +69,8 @@ async function mountVault(options?: {
     string,
     { bytes: Uint8Array; contentType: string; path: string }
   >;
+  /** Runs on the fresh Pinia, before the view mounts (spies on mount work). */
+  beforeMount?: () => void;
 }): Promise<{
   router: Router;
   vault: ReturnType<typeof useVaultStore>;
@@ -74,6 +80,7 @@ async function mountVault(options?: {
   const stubVaultTree = options?.stubVaultTree ?? true;
   const pinia = createPinia();
   setActivePinia(pinia);
+  options?.beforeMount?.();
   const vault = useVaultStore();
   const auth = useAuthStore();
   auth.isAuthenticated = true;
@@ -772,6 +779,86 @@ it("gives both instructions in one warning when logout failed everywhere", async
   expect(warnings[0]?.message).toContain("révoquez les autres sessions");
   expect(warnings[0]?.message).toContain("cet appareil");
   wrapper.unmount();
+});
+
+it("hides plaintext transfer, the assistant and administration when the shell disables them", async () => {
+  installClientCapabilities({
+    administration: false,
+    assistant: false,
+    plaintextTransfer: false,
+  });
+  try {
+    let restore: ReturnType<typeof vi.fn> | undefined;
+    let refresh: ReturnType<typeof vi.fn> | undefined;
+    const { wrapper, auth } = await mountVault({
+      emptyVault: true,
+      beforeMount() {
+        const assistant = useAssistantStore();
+        restore = vi.spyOn(assistant, "restore") as never;
+        refresh = vi.spyOn(assistant, "refreshModelsIfStale") as never;
+      },
+    });
+    auth.isAdmin = true;
+    auth.isOfflineSession = false;
+    const listUsers = vi.spyOn(auth, "listUsers").mockResolvedValue([]);
+    vi.spyOn(auth, "listSessions").mockResolvedValue({
+      email: "admin@example.test",
+      sessions: [],
+    });
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("online"));
+    wrapper
+      .findComponent({ name: "SearchPalette" })
+      .vm.$emit("run", "settings");
+    await flushPromises();
+    expect(listUsers).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+    const commands = wrapper
+      .findComponent({ name: "SearchPalette" })
+      .props("commands") as { id: string }[];
+    const ids = commands.map((command) => command.id);
+    expect(ids).not.toContain("import");
+    expect(ids).not.toContain("export");
+    expect(ids).not.toContain("quick-assistant");
+    expect(
+      wrapper.findAll(".workspace-tool").map((tool) => tool.text()),
+    ).not.toContain("Assistant");
+    expect(wrapper.find(".vault-empty-state").exists()).toBe(true);
+    expect(wrapper.find('[data-test="empty-state-import"]').exists()).toBe(
+      false,
+    );
+    expect(wrapper.get(".vault-empty-state").text()).not.toContain("import");
+    const settings = wrapper.findComponent({ name: "SettingsPanel" });
+    expect(settings.props("admin")).toBe(false);
+    expect(settings.props("exportSupported")).toBe(false);
+    expect(settings.props("importSupported")).toBe(false);
+    expect(restore).not.toHaveBeenCalled();
+    wrapper.unmount();
+  } finally {
+    resetClientCapabilitiesForTests();
+  }
+});
+
+it("drops the note export actions when plaintext transfer is off", async () => {
+  installClientCapabilities({ plaintextTransfer: false });
+  try {
+    const { wrapper } = await mountVault({
+      attachToBody: true,
+      stubVaultTree: false,
+    });
+    await wrapper
+      .get('[data-kind="note"]')
+      .trigger("contextmenu", { clientX: 40, clientY: 60 });
+    await flushPromises();
+    const labels = noteMenuItemLabels();
+    expect(labels).not.toContain("Exporter en PDF");
+    expect(labels).not.toContain("Exporter en Markdown");
+    expect(labels).toContain("Copier le lien de la note");
+    wrapper.unmount();
+  } finally {
+    resetClientCapabilitiesForTests();
+    document.body.innerHTML = "";
+  }
 });
 
 it("does not claim an offline unsaved draft is already durable", async () => {

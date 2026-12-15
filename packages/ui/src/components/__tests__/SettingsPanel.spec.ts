@@ -77,6 +77,38 @@ describe("SettingsPanel", () => {
     }
   });
 
+  it("hides Markdown import and export when the client does not support them", async () => {
+    const labels = [
+      "Exporter les notes en Markdown",
+      "Importer un ZIP Markdown (.zip)",
+      "Importer un dossier Markdown",
+    ];
+    const present = (wrapper: ReturnType<typeof mount>) =>
+      labels.filter((label) =>
+        wrapper.find(`[aria-label="${label}"]`).exists(),
+      );
+    const full = mount(SettingsPanel, {
+      props: { deviceSupported: true, deviceTrusted: false, open: true },
+    });
+    const restricted = mount(SettingsPanel, {
+      props: {
+        deviceSupported: true,
+        deviceTrusted: false,
+        exportSupported: false,
+        importSupported: false,
+        open: true,
+      },
+    });
+    for (const wrapper of [full, restricted]) {
+      const data = wrapper
+        .findAll("button")
+        .find((button) => button.text().trim() === "Coffre");
+      await data?.trigger("click");
+    }
+    expect(present(full)).toEqual(labels);
+    expect(present(restricted)).toEqual([]);
+  });
+
   it("uses a wider layout with a category sidebar", () => {
     const wrapper = mount(SettingsPanel, {
       props: {

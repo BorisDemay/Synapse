@@ -1,9 +1,14 @@
 import "fake-indexeddb/auto";
 import { createPinia, setActivePinia } from "pinia";
+import {
+  installClientCapabilities,
+  resetClientCapabilitiesForTests,
+} from "../platform/capabilities";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { closeOfflineDb, resetOfflineDbHandle } from "../offline/cache";
 import { getVaultPreferences } from "../offline/cache";
+import * as offlineCache from "../offline/cache";
 import { useAuthStore } from "./auth";
 import { useVaultStore } from "./vault";
 
@@ -392,6 +397,55 @@ describe("vault store", () => {
 
     await expect(vault.tryUnlockFromTrustedDevice()).resolves.toBe(true);
     expect(vault.isUnlocked).toBe(true);
+  });
+
+  it("never unlocks unprompted when the shell requires a gesture", async () => {
+    const vault = useVaultStore();
+    const key = Uint8Array.from({ length: 32 }, (_, index) => index);
+    vault.unlock(key, vaultId, 0);
+    await vault.rememberCurrentDevice();
+    vault.lock();
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(JSON.stringify({ vaults: [{ id: vaultId }] }), {
+        status: 200,
+      }),
+    );
+    installClientCapabilities({ automaticTrustedUnlock: false });
+    try {
+      await expect(vault.tryUnlockFromTrustedDevice()).resolves.toBe(false);
+      expect(vault.isUnlocked).toBe(false);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      resetClientCapabilitiesForTests();
+    }
+  });
+
+  it("reports no unlock when the trusted device vanishes before it is used", async () => {
+    const vault = useVaultStore();
+    const key = Uint8Array.from({ length: 32 }, (_, index) => index);
+    vault.unlock(key, vaultId, 0);
+    await vault.rememberCurrentDevice();
+    vault.lock();
+    vi.mocked(fetch).mockResolvedValue(
+      new Response(JSON.stringify({ vaults: [{ id: vaultId }] }), {
+        status: 200,
+      }),
+    );
+    const lookup = vi.spyOn(offlineCache, "getTrustedDevice");
+    const record = await offlineCache.getTrustedDevice(
+      useAuthStore().userId ?? "",
+      vaultId,
+    );
+    expect(record).toBeTruthy();
+    lookup.mockReset();
+    lookup.mockResolvedValueOnce(record).mockResolvedValueOnce(null);
+    try {
+      await expect(vault.tryUnlockFromTrustedDevice()).resolves.toBe(false);
+      expect(vault.isUnlocked).toBe(false);
+      expect(lookup).toHaveBeenCalledTimes(2);
+    } finally {
+      lookup.mockRestore();
+    }
   });
 
   it("skips trusted auto-unlock after an explicit lock", async () => {

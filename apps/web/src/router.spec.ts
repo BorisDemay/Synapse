@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 
+import {
+  installClientCapabilities,
+  resetClientCapabilitiesForTests,
+} from "./platform/capabilities";
 import { createAppRouter } from "./router";
 
 describe("application routes", () => {
@@ -60,6 +64,26 @@ describe("application routes", () => {
 
     await router.push("/admin");
     expect(router.currentRoute.value.fullPath).toBe("/admin");
+  });
+
+  it("keeps the admin console out of reach when the shell turns administration off", async () => {
+    installClientCapabilities({ administration: false });
+    try {
+      const auth = { isAdmin: true, isAuthenticated: true };
+      const vault = { hasEncryptedVault: false, isUnlocked: false };
+      const router = createAppRouter(auth, vault, { memory: true });
+
+      await router.push("/login");
+      await router.isReady();
+      expect(router.currentRoute.value.fullPath).toBe("/unlock");
+
+      for (const path of ["/admin", "/admin/", "/ADMIN"]) {
+        await router.push(path);
+        expect(router.currentRoute.value.fullPath).toBe("/unlock");
+      }
+    } finally {
+      resetClientCapabilitiesForTests();
+    }
   });
 
   it("keeps the admin console out of reach for a regular account", async () => {

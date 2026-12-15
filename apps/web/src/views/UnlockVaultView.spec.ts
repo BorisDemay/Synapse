@@ -11,6 +11,10 @@ import {
   resetLocalFolderAdapterForTests,
   localFolderStatus,
 } from "../platform/local-folder";
+import {
+  installClientCapabilities,
+  resetClientCapabilitiesForTests,
+} from "../platform/capabilities";
 import UnlockVaultView from "./UnlockVaultView.vue";
 
 vi.mock("../crypto/vault-key", async (importOriginal) => {
@@ -95,6 +99,57 @@ async function mountUnlock(options?: {
   return { router, vault, wrapper };
 }
 
+/** Mounts the unlock view after a manual lock (passphrase required). */
+async function mountUnlockWithSkip() {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const vault = useVaultStore();
+  vi.spyOn(vault, "shouldSkipTrustedUnlock").mockReturnValue(true);
+  vi.spyOn(vault, "listVaultIds").mockResolvedValue(["vault-1"]);
+  vi.spyOn(vault, "hasTrustedDevice").mockResolvedValue(true);
+  vi.spyOn(vault, "setHasEncryptedVault");
+  vi.spyOn(vault, "unlockWithTrustedDevice").mockResolvedValue(true);
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { component: UnlockVaultView, path: "/unlock" },
+      { component: { template: "<div />" }, path: "/vault" },
+    ],
+  });
+  await router.push("/unlock");
+  await router.isReady();
+  const wrapper = mount(UnlockVaultView, {
+    global: { plugins: [pinia, router, [PrimeVue, { unstyled: true }]] },
+  });
+  await flushPromises();
+  return { router, vault, wrapper };
+}
+
+/** Automatic mode where the trusted-device unlock resolves to `result`. */
+async function mountUnlockWith(result: boolean) {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const vault = useVaultStore();
+  vi.spyOn(vault, "listVaultIds").mockResolvedValue(["vault-1"]);
+  vi.spyOn(vault, "hasTrustedDevice").mockResolvedValue(true);
+  vi.spyOn(vault, "setHasEncryptedVault");
+  vi.spyOn(vault, "unlockWithTrustedDevice").mockResolvedValue(result);
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { component: UnlockVaultView, path: "/unlock" },
+      { component: { template: "<div />" }, path: "/vault" },
+    ],
+  });
+  await router.push("/unlock");
+  await router.isReady();
+  const wrapper = mount(UnlockVaultView, {
+    global: { plugins: [pinia, router, [PrimeVue, { unstyled: true }]] },
+  });
+  await flushPromises();
+  return { router, vault, wrapper };
+}
+
 describe("UnlockVaultView trusted device", () => {
   afterEach(() => {
     vi.restoreAllMocks();
@@ -106,6 +161,66 @@ describe("UnlockVaultView trusted device", () => {
 
     expect(vault.unlockWithTrustedDevice).toHaveBeenCalledWith("vault-1");
     expect(router.currentRoute.value.path).toBe("/vault");
+  });
+
+  it("waits for a tap before using the trusted device when the shell requires it", async () => {
+    installClientCapabilities({ automaticTrustedUnlock: false });
+    try {
+      const { router, vault, wrapper } = await mountUnlock({
+        hasTrustedDevice: true,
+      });
+
+      expect(vault.unlockWithTrustedDevice).not.toHaveBeenCalled();
+      expect(router.currentRoute.value.path).toBe("/unlock");
+      await wrapper.get('[data-test="trusted-device-unlock"]').trigger("click");
+      await flushPromises();
+
+      expect(vault.unlockWithTrustedDevice).toHaveBeenCalledWith("vault-1");
+      expect(router.currentRoute.value.path).toBe("/vault");
+    } finally {
+      resetClientCapabilitiesForTests();
+    }
+  });
+
+  it("asks for the passphrase after a manual lock even with the gesture available", async () => {
+    installClientCapabilities({ automaticTrustedUnlock: false });
+    try {
+      const { wrapper, vault } = await mountUnlockWithSkip();
+      expect(wrapper.find('[data-test="trusted-device-unlock"]').exists()).toBe(
+        false,
+      );
+      expect(vault.unlockWithTrustedDevice).not.toHaveBeenCalled();
+    } finally {
+      resetClientCapabilitiesForTests();
+    }
+  });
+
+  it("falls back to the passphrase when the trusted device is gone at the tap", async () => {
+    installClientCapabilities({ automaticTrustedUnlock: false });
+    try {
+      const { router, vault, wrapper } = await mountUnlock({
+        hasTrustedDevice: true,
+      });
+      vi.mocked(vault.unlockWithTrustedDevice).mockResolvedValue(false);
+      await wrapper.get('[data-test="trusted-device-unlock"]').trigger("click");
+      await flushPromises();
+
+      expect(router.currentRoute.value.path).toBe("/unlock");
+      expect(wrapper.text()).toContain("Utilisez votre phrase");
+      expect(wrapper.find('[data-test="trusted-device-unlock"]').exists()).toBe(
+        false,
+      );
+    } finally {
+      resetClientCapabilitiesForTests();
+    }
+  });
+
+  it("stays on the passphrase form when the automatic unlock finds no device", async () => {
+    const { router, vault, wrapper } = await mountUnlockWith(false);
+
+    expect(vault.unlockWithTrustedDevice).toHaveBeenCalledWith("vault-1");
+    expect(router.currentRoute.value.path).toBe("/unlock");
+    expect(wrapper.find("#unlock-passphrase").exists()).toBe(true);
   });
 
   it("does not flash the forget-device page while auto-unlocking", async () => {
