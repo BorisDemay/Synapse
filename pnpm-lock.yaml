@@ -12,6 +12,7 @@ overrides:
   ws@8: 8.23.1
   glob@<14.0.6: 14.0.7
   minimatch@<11.0.8: 11.0.10
+  semver@>=7.0.0 <7.8.6: 7.8.6
 
 importers:
 
@@ -1371,8 +1372,8 @@ packages:
     resolution: {integrity: sha512-nxxJnH25tsJxz+pdMxtvH89tbrMnfff6W//uBIVlOWz1KZlADiQ7dyRPehknKdYiC3HwEypTy1l+tozxO0I2Qw==}
     engines: {node: '>= 22.0.0'}
 
-  semver@7.8.5:
-    resolution: {integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==}
+  semver@7.8.6:
+    resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
     engines: {node: '>=10'}
     hasBin: true
 
@@ -2163,7 +2164,7 @@ snapshots:
       '@one-ini/wasm': 0.1.1
       commander: 10.0.1
       minimatch: 11.0.10
-      semver: 7.8.5
+      semver: 7.8.6
 
   entities@6.0.1: {}
 
@@ -2563,7 +2564,7 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  semver@7.8.5: {}
+  semver@7.8.6: {}
 
   setimmediate@1.0.5: {}
 
