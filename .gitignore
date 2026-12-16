@@ -2,6 +2,8 @@
 /target/
 /apps/desktop/src-tauri/target/
 /apps/desktop/src-tauri/gen/
+/apps/mobile/src-tauri/target/
+/apps/mobile/src-tauri/gen/schemas/
 
 # Node.js
 node_modules/
@@ -33,6 +35,7 @@ __pycache__/
 /screenshots/
 /dist/
 /apps/desktop/dist/
+/apps/mobile/dist/
 
 # OS and editor files
 .DS_Store

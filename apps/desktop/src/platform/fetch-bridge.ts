@@ -240,6 +240,15 @@ export function installDesktopFetchBridge(
   };
 }
 
+/**
+ * Makes the next request configure the native instance again from the
+ * remembered URL, after something else pointed the native side elsewhere.
+ */
+export function forgetConfiguredInstance(): void {
+  instanceReady = undefined;
+  activeInstanceUrl = undefined;
+}
+
 /** Test-only reset; production installs the bridge once during bootstrap. */
 export function resetDesktopFetchBridgeForTests(): void {
   if (nativeFetch) globalThis.fetch = nativeFetch;

@@ -101,6 +101,33 @@ tauri:
     WEBKIT_DISABLE_DMABUF_RENDERER="${WEBKIT_DISABLE_DMABUF_RENDERER:-1}" \
       pnpm --filter @synapse/desktop tauri dev
 
+# Android client (ADR 0027) on a phone or emulator reached by adb, with the
+# local API. The API and Vite reach the device through `adb reverse`; debug
+# builds accept plain HTTP only to http://127.0.0.1:3000.
+[parallel]
+mobile: desktop-serve mobile-tauri
+
+[private]
+mobile-tauri:
+    for attempt in {1..60}; do \
+      if curl --fail --silent --show-error --max-time 1 \
+        "http://${SYNAPSE_BIND_ADDR:-127.0.0.1:3000}/health/ready" >/dev/null; then \
+        break; \
+      fi; \
+      if [ "$attempt" -eq 60 ]; then \
+        echo "Synapse API did not become ready at http://${SYNAPSE_BIND_ADDR:-127.0.0.1:3000}" >&2; \
+        exit 1; \
+      fi; \
+      sleep 0.25; \
+    done
+    adb reverse tcp:3000 tcp:3000
+    adb reverse tcp:1421 tcp:1421
+    pnpm --filter @synapse/mobile tauri android dev
+
+# Debug APKs for arm64 phones and x86_64 emulators (never published).
+mobile-build:
+    pnpm --filter @synapse/mobile tauri android build --ci --debug --apk --target aarch64 x86_64
+
 # Format check, clippy, tests, frontend gates, Playwright smoke, cargo-deny, pnpm audit.
 verify: fmt-check clippy test-rust test-native-rust test-js test-harness test-release test-security test-operations typecheck lint audit-rust audit-js e2e-recovery test-recovery test-release-drill
     @echo "just verify: all gates passed"
@@ -108,6 +135,7 @@ verify: fmt-check clippy test-rust test-native-rust test-js test-harness test-re
 fmt-check:
     cargo fmt --all -- --check
     cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml -- --check
+    cargo fmt --manifest-path apps/mobile/src-tauri/Cargo.toml -- --check
 
 fmt:
     cargo fmt --all
@@ -116,6 +144,7 @@ fmt:
 clippy:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+    cargo clippy --manifest-path apps/mobile/src-tauri/Cargo.toml --all-targets -- -D warnings
 
 test-rust:
     # Clear server env overrides so unit/integration tests use their defaults
@@ -125,6 +154,7 @@ test-rust:
 
 test-native-rust:
     cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
+    cargo test --manifest-path apps/mobile/src-tauri/Cargo.toml
 
 test-harness:
     node --test tests/harness/*.test.mjs
@@ -168,6 +198,7 @@ lint:
 audit-rust:
     cargo deny check
     cargo deny --manifest-path apps/desktop/src-tauri/Cargo.toml check
+    cargo deny --manifest-path apps/mobile/src-tauri/Cargo.toml check
 
 audit-js:
     pnpm audit

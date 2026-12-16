@@ -44,6 +44,7 @@ jobs:
           workspaces: |
             . -> target
             apps/desktop/src-tauri -> target
+            apps/mobile/src-tauri -> target
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.0.0
@@ -181,6 +182,7 @@ jobs:
           workspaces: |
             . -> target
             apps/desktop/src-tauri -> target
+            apps/mobile/src-tauri -> target
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.0.0
@@ -251,6 +253,7 @@ jobs:
           workspaces: |
             . -> target
             apps/desktop/src-tauri -> target
+            apps/mobile/src-tauri -> target
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.0.0
@@ -382,6 +385,7 @@ jobs:
           workspaces: |
             . -> target
             apps/desktop/src-tauri -> target
+            apps/mobile/src-tauri -> target
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.0.0

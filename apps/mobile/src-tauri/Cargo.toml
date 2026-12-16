@@ -1,0 +1,24 @@
+[package]
+name = "synapse-mobile"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "synapse_mobile"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+# Same Tauri as the desktop shell and the pinned @tauri-apps packages.
+tauri-build = { version = "=2.6.3", features = [] }
+
+[dependencies]
+synapse-instance-bridge = { path = "../../../crates/synapse-instance-bridge" }
+tauri = { version = "=2.11.5", features = [] }
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[workspace]
