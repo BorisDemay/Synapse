@@ -77,6 +77,9 @@ export function installLifecycle(options: LifecycleOptions): () => void {
   }
 
   doc.addEventListener("visibilitychange", onVisibilityChange);
+  // Started while already hidden (screen off, launched behind the lock
+  // screen): no visibilitychange will report the departure.
+  if (doc.visibilityState === "hidden") leave();
   setSyncGate(() => {
     if (doc.visibilityState === "hidden") return false;
     resume();

@@ -206,6 +206,21 @@ describe("mobile lifecycle", () => {
     expect(vault.lock).toHaveBeenCalledOnce();
   });
 
+  it("treats an app started while hidden as already away", async () => {
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "hidden",
+    });
+    const { setTime, vault } = setup();
+    await settle();
+    expect(document.documentElement.classList).toContain(BACKGROUNDED_CLASS);
+    expect(syncAllowed()).toBe(false);
+    setTime(LOCK_AFTER_MS);
+    setVisibility("visible");
+    await settle();
+    expect(vault.lock).toHaveBeenCalledOnce();
+  });
+
   it("keeps the vault open after a short absence", async () => {
     const { setTime, showUnlock, vault } = setup();
     setVisibility("hidden");
