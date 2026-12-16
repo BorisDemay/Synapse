@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
+import { onMounted, onUnmounted, ref } from "vue";
 import {
   isLocalFolderSupported,
   localFolderStatus,
@@ -17,6 +17,7 @@ import { ThemeToggle } from "@synapse/ui";
 
 import { isTrustedDeviceSupported } from "../crypto/trusted-device";
 import { clientCapabilities } from "../platform/capabilities";
+import { onSecretInputsReset } from "../platform/secret-inputs";
 import { parseWrappedVaultKey, unlockVaultKey } from "../crypto/vault-key";
 import { safeInternalRedirect } from "../navigation/safe-redirect";
 import { useVaultStore } from "../stores/vault";
@@ -88,10 +89,18 @@ async function discover(): Promise<void> {
   }
 }
 
+let stopSecretReset: (() => void) | undefined;
+
 onMounted(() => {
   trustedDeviceSupported.value = isTrustedDeviceSupported();
+  stopSecretReset = onSecretInputsReset(() => {
+    passphrase.value = "";
+    confirmPassphrase.value = "";
+  });
   void discover();
 });
+
+onUnmounted(() => stopSecretReset?.());
 
 /** Explicit trusted-device unlock, for shells that never unlock unprompted. */
 async function unlockWithThisDevice(): Promise<void> {
@@ -158,11 +167,12 @@ async function submit() {
         }
       }
     } else if (vaultId.value) {
+      const ticket = vault.unlockTicket();
       const bytes = await vault.fetchEnvelopeBytes(vaultId.value);
       const envelope = parseWrappedVaultKey(bytes);
       const key = await unlockVaultKey(envelope, secret);
       try {
-        vault.unlock(key, vaultId.value, 0);
+        vault.unlock(key, vaultId.value, 0, ticket);
         await vault.loadNotes(vaultId.value);
       } finally {
         key.fill(0);
@@ -184,9 +194,20 @@ async function submit() {
     } else {
       await router.push(redirectTarget());
     }
-  } catch {
+  } catch (cause) {
     passphrase.value = "";
     confirmPassphrase.value = "";
+    if (
+      cause instanceof Error &&
+      cause.message === "unlock cancelled by a lock"
+    ) {
+      // A lock overtook the unlock. A vault being created already exists:
+      // discover it again rather than offer to create a second one.
+      await discover();
+      error.value =
+        "Le coffre a été verrouillé pendant l’opération. Déverrouillez-le avec votre phrase.";
+      return;
+    }
     error.value =
       mode.value === "create"
         ? "Création du coffre impossible. Réessayez dans un instant."

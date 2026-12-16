@@ -4,10 +4,11 @@
  * (ADR 0027). Each handler returns once its draft is saved to the encrypted
  * outbox; `requestDraftFlush` settles when all of them have.
  *
- * Contract: call it once input has stopped (the app is hidden). It reports
- * `false`, never a false success, when an edit arrives during the flush. A
- * keyboard composition (IME) still open at that moment is not committed by
- * the editor and is not saved.
+ * Contract: call it once input has stopped (the app is hidden). Edits that
+ * arrive during the flush are saved too; it reports `false`, never a false
+ * success, when a save failed or is still pending. A keyboard composition
+ * (IME) still open at that moment is not committed by the editor and is not
+ * saved.
  */
 type DraftFlushHandler = () => Promise<boolean>;
 

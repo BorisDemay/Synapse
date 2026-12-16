@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeOfflineDb, resetOfflineDbHandle } from "../offline/cache";
 import { getVaultPreferences } from "../offline/cache";
 import * as offlineCache from "../offline/cache";
+import { setSyncGate } from "../platform/sync-gate";
 import { useAuthStore } from "./auth";
 import { useVaultStore } from "./vault";
 
@@ -397,6 +398,55 @@ describe("vault store", () => {
 
     await expect(vault.tryUnlockFromTrustedDevice()).resolves.toBe(true);
     expect(vault.isUnlocked).toBe(true);
+  });
+
+  it("never wraps a key that a lock zeroed while remembering the device", async () => {
+    const vault = useVaultStore();
+    const key = Uint8Array.from({ length: 32 }, (_, index) => index + 1);
+    vault.unlock(key, vaultId, 0);
+    const remembering = vault.rememberCurrentDevice();
+    vault.lock();
+
+    await expect(remembering).rejects.toThrow("locked while remembering");
+    const stored = await offlineCache.getTrustedDevice(
+      useAuthStore().userId ?? "",
+      vaultId,
+    );
+    expect(stored).toBeNull();
+  });
+
+  it("drops an unlock that a lock overtook while the key was being derived", async () => {
+    const vault = useVaultStore();
+    const ticket = vault.unlockTicket();
+    vault.lock();
+    const key = new Uint8Array(32).fill(7);
+
+    expect(() => vault.unlock(key, vaultId, 0, ticket)).toThrow(
+      "unlock cancelled by a lock",
+    );
+    expect(vault.isUnlocked).toBe(false);
+    vault.unlock(key, vaultId, 0, vault.unlockTicket());
+    expect(vault.isUnlocked).toBe(true);
+  });
+
+  it("does not synchronize while a native shell holds the sync gate", async () => {
+    const vault = useVaultStore();
+    vault.unlock(new Uint8Array(32), vaultId, 0);
+    vi.mocked(fetch).mockClear();
+    const gate = vi.fn(() => {
+      // The shell may lock the vault when asked.
+      vault.lock();
+      return false;
+    });
+    setSyncGate(gate);
+    try {
+      await expect(vault.synchronize()).resolves.toBe(false);
+      expect(gate).toHaveBeenCalledOnce();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(vault.isUnlocked).toBe(false);
+    } finally {
+      setSyncGate();
+    }
   });
 
   it("never unlocks unprompted when the shell requires a gesture", async () => {

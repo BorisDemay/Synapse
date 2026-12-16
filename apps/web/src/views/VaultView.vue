@@ -1222,14 +1222,29 @@ watch(
 const EDITOR_INPUT_SETTLE_MS = 100;
 
 /**
- * Persists the open note's unsaved edits now and waits for every save in
- * flight; resolves `false` unless all of them succeeded and none is left
- * pending. A note without edits is never saved again. Vditor is not read
- * directly (reading it outside an input can return a Lute-normalized copy of
- * the note): the flush first lets its deferred input arrive.
+ * Persists the open note's unsaved edits and waits for every save in flight;
+ * resolves `false` unless all of them succeeded and none is left pending. A
+ * note without edits is never saved again. Vditor is not read directly
+ * (reading it outside an input can return a Lute-normalized copy of the
+ * note): what it already reported is saved at once, in case Android suspends
+ * the app, then again once its deferred input has had time to arrive.
  */
 async function flushOpenDraft(): Promise<boolean> {
+  // Edits reported while saving are saved at once too, without waiting for
+  // a timer that Android may freeze.
+  for (let pass = 0; pass < 3; pass++) {
+    if (await persistReportedDraft()) break;
+    if (draftBaseRevision.value === null && noteTitleDraft.value === null) {
+      break; // A failed save, not a new edit: retrying here would not help.
+    }
+  }
   await new Promise((resolve) => setTimeout(resolve, EDITOR_INPUT_SETTLE_MS));
+  // The second pass sees the final state: a failed first save is still
+  // pending there, and an edit made meanwhile gets saved.
+  return persistReportedDraft();
+}
+
+async function persistReportedDraft(): Promise<boolean> {
   // A title still being typed in the header is part of the draft.
   let saved = noteTitleDraft.value === null ? true : await commitNoteTitle();
   if (draftBaseRevision.value !== null) {

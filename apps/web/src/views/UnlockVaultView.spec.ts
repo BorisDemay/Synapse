@@ -15,6 +15,7 @@ import {
   installClientCapabilities,
   resetClientCapabilitiesForTests,
 } from "../platform/capabilities";
+import { resetSecretInputs } from "../platform/secret-inputs";
 import UnlockVaultView from "./UnlockVaultView.vue";
 
 vi.mock("../crypto/vault-key", async (importOriginal) => {
@@ -221,6 +222,18 @@ describe("UnlockVaultView trusted device", () => {
     expect(vault.unlockWithTrustedDevice).toHaveBeenCalledWith("vault-1");
     expect(router.currentRoute.value.path).toBe("/unlock");
     expect(wrapper.find("#unlock-passphrase").exists()).toBe(true);
+  });
+
+  it("clears a passphrase typed but not submitted when the shell asks", async () => {
+    const { wrapper } = await mountUnlock();
+    const input = wrapper.get("#unlock-passphrase");
+    await input.setValue("phrase pas encore envoyée");
+
+    resetSecretInputs();
+    await flushPromises();
+
+    expect((input.element as HTMLInputElement).value).toBe("");
+    wrapper.unmount();
   });
 
   it("does not flash the forget-device page while auto-unlocking", async () => {

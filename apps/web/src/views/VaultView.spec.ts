@@ -771,15 +771,18 @@ it("does not queue the same draft twice when flushed during its save", async () 
   wrapper.unmount();
 });
 
-it("does not report success when the note changes during the flush", async () => {
+it("also saves a change made while the flush was saving", async () => {
   const { wrapper, vault } = await mountVault();
   let finish: (() => void) | undefined;
-  const save = vi.spyOn(vault, "saveNote").mockImplementation(
-    () =>
-      new Promise((resolve) => {
-        finish = () => resolve({} as never);
-      }),
-  );
+  const save = vi
+    .spyOn(vault, "saveNote")
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({} as never);
+        }),
+    )
+    .mockResolvedValue({} as never);
   const editor = wrapper.findComponent(
     '[data-test="markdown-editor"]',
   ) as VueWrapper;
@@ -791,7 +794,24 @@ it("does not report success when the note changes during the flush", async () =>
   await flushPromises();
   finish?.();
 
-  await expect(flushing).resolves.toBe(false);
+  await expect(flushing).resolves.toBe(true);
+  expect(save.mock.calls.at(-1)?.[0].content).toBe("# changed while saving");
+  wrapper.unmount();
+});
+
+it("saves what the editor already reported before waiting", async () => {
+  const { wrapper, vault } = await mountVault();
+  const save = vi.spyOn(vault, "saveNote").mockResolvedValue({} as never);
+  (
+    wrapper.findComponent('[data-test="markdown-editor"]') as VueWrapper
+  ).vm.$emit("update:modelValue", "# saved before any timer");
+  await flushPromises();
+  const flushing = requestDraftFlush();
+  // Android may suspend the app before the settle delay elapses.
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(save.mock.calls.at(-1)?.[0].content).toBe("# saved before any timer");
+  await expect(flushing).resolves.toBe(true);
+  expect(save).toHaveBeenCalledOnce();
   wrapper.unmount();
 });
 

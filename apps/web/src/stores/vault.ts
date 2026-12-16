@@ -15,6 +15,7 @@ import {
 import { defineStore } from "pinia";
 import { markRaw, reactive, ref } from "vue";
 import { clientCapabilities } from "../platform/capabilities";
+import { syncAllowed } from "../platform/sync-gate";
 
 import {
   unwrapAssistantConversations,
@@ -356,7 +357,25 @@ export const useVaultStore = defineStore("vault", () => {
     pendingEditBases.delete(operation.operation_id);
   }
 
-  function unlock(key: Uint8Array, vaultId: string, revision = 0) {
+  /** Bumped by every lock: an unlock started before it must not complete. */
+  let lockGeneration = 0;
+
+  /** Taken before deriving a key; `unlock` refuses it after a lock. */
+  function unlockTicket(): number {
+    return lockGeneration;
+  }
+
+  function unlock(
+    key: Uint8Array,
+    vaultId: string,
+    revision = 0,
+    ticket?: number,
+  ) {
+    if (ticket !== undefined && ticket !== lockGeneration) {
+      // The vault was locked (e.g. on return after a long absence) while
+      // this unlock was deriving its key.
+      throw new Error("unlock cancelled by a lock");
+    }
     clearEditProvenance();
     vaultKey?.fill(0);
     vaultKey = key.slice();
@@ -368,6 +387,7 @@ export const useVaultStore = defineStore("vault", () => {
   }
 
   function lock() {
+    lockGeneration += 1;
     clearEditProvenance();
     for (const controller of syncControllers) controller.abort();
     vaultKey?.fill(0);
@@ -792,17 +812,22 @@ export const useVaultStore = defineStore("vault", () => {
   }
 
   async function createAndUnlockVault(passphrase: string): Promise<string> {
+    const ticket = unlockTicket();
     const vaultId = await createVault();
     const { envelope, vaultKey: key } = await createWrappedVaultKey(passphrase);
-    await putEnvelope(vaultId, encodeWrappedVaultKey(envelope));
-    unlock(key, vaultId, 0);
-    key.fill(0);
+    try {
+      await putEnvelope(vaultId, encodeWrappedVaultKey(envelope));
+      unlock(key, vaultId, 0, ticket);
+    } finally {
+      key.fill(0);
+    }
     notes.clear();
     attachments.clear();
     return vaultId;
   }
 
   async function unlockWithTrustedDevice(vaultId: string): Promise<boolean> {
+    const ticket = unlockTicket();
     const userId = requireUserId();
     const record = await getTrustedDevice(userId, vaultId);
     if (!record) {
@@ -810,7 +835,7 @@ export const useVaultStore = defineStore("vault", () => {
     }
     const key = await unlockTrustedDevice(record);
     try {
-      unlock(key, vaultId, 0);
+      unlock(key, vaultId, 0, ticket);
       await loadNotes(vaultId);
     } catch (error) {
       lock();
@@ -831,12 +856,23 @@ export const useVaultStore = defineStore("vault", () => {
       throw new Error("Vault is locked");
     }
     const userId = requireUserId();
-    const record = await createTrustedDevice(
-      userId,
-      currentVaultId.value,
-      vaultKey,
-    );
-    await putTrustedDevice(record);
+    const ticket = unlockTicket();
+    // A copy: a lock during the async wrapping zeroes vaultKey, which must
+    // never be wrapped as an all-zero key.
+    const key = vaultKey.slice();
+    try {
+      const record = await createTrustedDevice(
+        userId,
+        currentVaultId.value,
+        key,
+      );
+      if (ticket !== lockGeneration) {
+        throw new Error("Vault was locked while remembering this device");
+      }
+      await putTrustedDevice(record);
+    } finally {
+      key.fill(0);
+    }
   }
 
   async function forgetTrustedDevice(vaultId: string): Promise<void> {
@@ -986,6 +1022,8 @@ export const useVaultStore = defineStore("vault", () => {
       syncStatus.value = "synced";
       return;
     }
+    // Network pulls ask the native shell's gate too (the cache above is local).
+    if (!syncAllowed() || !active()) return;
     let cursor = await getCachedPullCursor(userId, vaultId);
     const seen = new Set<string>(cursor ? [cursor] : []);
     let reset = false;
@@ -1306,6 +1344,8 @@ export const useVaultStore = defineStore("vault", () => {
 
   let synchronization: Promise<boolean> | undefined;
   function synchronize(): Promise<boolean> {
+    // Asked before the key is read: a native shell may lock the vault here.
+    if (!syncAllowed()) return Promise.resolve(false);
     if (synchronization) return synchronization;
     synchronization = (async () => {
       const key = vaultKey;
@@ -1992,6 +2032,7 @@ export const useVaultStore = defineStore("vault", () => {
 
   return {
     synchronize,
+    unlockTicket,
     setSyncWakeup,
     activeConflict,
     allowTrustedUnlock,
