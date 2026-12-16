@@ -141,6 +141,11 @@ pub enum TransportPolicy {
 
 impl TransportPolicy {
     fn check(self, base: &Url) -> Result<(), String> {
+        // The phone binds its local profile to one origin (ADR 0027): an
+        // instance below a path would share it with its neighbours.
+        if self != Self::Desktop && base.path() != "/" {
+            return Err("instance url must be the root of its origin".to_owned());
+        }
         if base.scheme() == "https" {
             return Ok(());
         }
@@ -1309,6 +1314,39 @@ mod tests {
                 "{url}"
             );
         }
+    }
+
+    #[test]
+    fn mobile_policies_require_an_instance_at_the_root_of_its_origin() {
+        // The phone binds its local profile to one origin: two paths of the
+        // same origin must not share it (ADR 0027).
+        for policy in [
+            super::TransportPolicy::MobileRelease,
+            super::TransportPolicy::MobileDebug,
+        ] {
+            assert!(
+                InstanceClient::connect_with_policy("https://notes.example.test/", None, policy)
+                    .is_ok()
+            );
+            assert_eq!(
+                InstanceClient::connect_with_policy(
+                    "https://notes.example.test/team-a/",
+                    None,
+                    policy
+                )
+                .err()
+                .as_deref(),
+                Some("instance url must be the root of its origin")
+            );
+        }
+        assert!(
+            InstanceClient::connect_with_policy(
+                "https://notes.example.test/team-a/",
+                None,
+                super::TransportPolicy::Desktop
+            )
+            .is_ok()
+        );
     }
 
     #[test]
