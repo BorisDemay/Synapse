@@ -172,6 +172,26 @@ function responseFrom(result: SynapseResponse): Response {
 }
 
 /**
+ * The absolute URL of a call to Tauri's own IPC channel (custom protocol,
+ * never a network request), resolved like the WebView would, or `null`.
+ */
+function tauriIpcUrl(input: RequestInfo | URL): URL | null {
+  const raw =
+    typeof input === "string"
+      ? input
+      : input instanceof URL
+        ? input.toString()
+        : input.url;
+  try {
+    const url = new URL(raw, document.baseURI);
+    // With useHttpsScheme the runtime serves IPC on this origin only.
+    return url.origin === "https://ipc.localhost" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The absolute URL of a GET or HEAD of a bundled asset of the app itself, or
  * `null`. It is resolved once, against the document base like the WebView's
  * `fetch`, and that same URL is what gets fetched.
@@ -229,6 +249,10 @@ export function installDesktopFetchBridge(
     const webviewFetch = nativeFetch as typeof fetch;
     if (!request) {
       if (!failClosed) return webviewFetch(input, init);
+      const ipc = tauriIpcUrl(input);
+      if (ipc) {
+        return webviewFetch(input instanceof Request ? input : ipc.href, init);
+      }
       const asset = appAssetUrl(input, init);
       if (!asset) refuse();
       return webviewFetch(input instanceof Request ? input : asset.href, init);

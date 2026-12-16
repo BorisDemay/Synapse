@@ -230,6 +230,35 @@ describe("fail-closed bridge for the mobile shell", () => {
     }
   });
 
+  it("lets Tauri's own IPC channel through", async () => {
+    resetDesktopFetchBridgeForTests();
+    const webviewFetch = globalThis.fetch;
+    const ipc = vi.fn().mockResolvedValue(new Response("{}"));
+    globalThis.fetch = ipc;
+    try {
+      installDesktopFetchBridge({ defaultInstanceUrl: null, failClosed: true });
+      await fetch("https://ipc.localhost/plugin%3Aapp%7Cversion", {
+        body: "{}",
+        method: "POST",
+      });
+      expect(ipc).toHaveBeenCalledOnce();
+      for (const url of [
+        "https://ipc.localhost.evil.test/x",
+        // Plain HTTP would be a real loopback request, not the IPC protocol.
+        "http://ipc.localhost/synapse_request",
+        "https://ipc.localhost:8443/x",
+      ]) {
+        await expect(fetch(url, { method: "POST" })).rejects.toThrow(
+          "request not allowed by the native bridge",
+        );
+      }
+      expect(ipc).toHaveBeenCalledOnce();
+    } finally {
+      resetDesktopFetchBridgeForTests();
+      globalThis.fetch = webviewFetch;
+    }
+  });
+
   it("refuses writes even to asset folders", async () => {
     await expect(
       fetch("/assets/app.js", { body: "{}", method: "POST" }),
