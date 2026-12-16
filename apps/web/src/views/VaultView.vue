@@ -7,6 +7,7 @@ import {
 } from "../platform/local-folder";
 import DeletedItemsPanel from "./DeletedItemsPanel.vue";
 import { clientCapabilities } from "../platform/capabilities";
+import { onDraftFlushRequested } from "../platform/draft-flush";
 import QuickAssistantPrompt from "../components/QuickAssistantPrompt.vue";
 import {
   AiChat,
@@ -439,12 +440,12 @@ function onNoteTitleInput(event: Event) {
 
 /** Le titre du bandeau est la source du H1 : la saisie réécrit le premier titre
  * du markdown et le persiste, sans jamais changer le chemin de la note. */
-async function commitNoteTitle() {
-  if (noteTitleDraft.value === null) return;
+async function commitNoteTitle(): Promise<boolean> {
+  if (noteTitleDraft.value === null) return true;
   const draft = noteTitleDraft.value;
   noteTitleDraft.value = null;
   const next = draft.trim();
-  if (!next || next === currentNoteHeading.value) return;
+  if (!next || next === currentNoteHeading.value) return true;
   const lines = content.value.split("\n");
   const headingIndex = lines.findIndex((line) => line.trim().startsWith("# "));
   if (headingIndex >= 0) {
@@ -452,7 +453,7 @@ async function commitNoteTitle() {
   } else {
     lines.unshift(`# ${next}`, "");
   }
-  await save(lines.join("\n"));
+  return save(lines.join("\n"));
 }
 
 function cancelNoteTitleEdit() {
@@ -1217,6 +1218,45 @@ watch(
   },
 );
 
+/** Longer than Vditor's 80 ms deferral of IR input (`MarkdownEditor`). */
+const EDITOR_INPUT_SETTLE_MS = 100;
+
+/**
+ * Persists the open note's unsaved edits now and waits for every save in
+ * flight; resolves `false` unless all of them succeeded and none is left
+ * pending. A note without edits is never saved again. Vditor is not read
+ * directly (reading it outside an input can return a Lute-normalized copy of
+ * the note): the flush first lets its deferred input arrive.
+ */
+async function flushOpenDraft(): Promise<boolean> {
+  await new Promise((resolve) => setTimeout(resolve, EDITOR_INPUT_SETTLE_MS));
+  // A title still being typed in the header is part of the draft.
+  let saved = noteTitleDraft.value === null ? true : await commitNoteTitle();
+  if (draftBaseRevision.value !== null) {
+    if (pendingSaves.get(noteId.value)?.content === content.value) {
+      // The same draft is already queued: no second operation, nor the
+      // editor's idle autosave of it.
+      editorSurface.value?.cancelSave?.();
+    } else {
+      saved = (await save(content.value)) && saved;
+    }
+  }
+  if (saveInFlight) saved = (await saveInFlight) && saved;
+  // Not persisted: a save that failed earlier and is still pending, or an
+  // edit to the body or the title made while this flush was saving.
+  // A new note typed then cleared has nothing to persist (save() skips it).
+  const nothingToSave =
+    draftBaseRevision.value === null ||
+    (!vault.notes.has(noteId.value) && isNewNoteDraft(content.value));
+  return (
+    saved &&
+    pendingSaves.size === 0 &&
+    nothingToSave &&
+    noteTitleDraft.value === null
+  );
+}
+let stopDraftFlush: (() => void) | undefined;
+
 async function save(nextContent = content.value) {
   // Explicit transition saves supersede the editor's idle timer; it must not
   // enqueue the same draft again after the transition has begun.
@@ -1950,6 +1990,7 @@ function checkAssistantCatalog() {
 let catalogRefreshTimer: number | undefined;
 
 onMounted(() => {
+  stopDraftFlush = onDraftFlushRequested(flushOpenDraft);
   window.addEventListener("online", onOnline);
   window.addEventListener("focus", checkAssistantCatalog);
   catalogRefreshTimer = window.setInterval(
@@ -2032,6 +2073,7 @@ async function reopenMostRecentNote() {
 }
 
 onUnmounted(() => {
+  stopDraftFlush?.();
   clearToasts();
   attachmentOverlay.value?.release();
   attachmentOverlay.value = undefined;

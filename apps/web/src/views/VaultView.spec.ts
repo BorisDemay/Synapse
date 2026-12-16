@@ -1,4 +1,9 @@
-import { flushPromises, mount, type VueWrapper } from "@vue/test-utils";
+import {
+  enableAutoUnmount,
+  flushPromises,
+  mount,
+  type VueWrapper,
+} from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import PrimeVue from "primevue/config";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +21,7 @@ import { LogoutIncompleteError, useAuthStore } from "../stores/auth";
 import { useVaultStore } from "../stores/vault";
 import VaultView from "./VaultView.vue";
 import { clearToasts, toasts } from "../notifications/toasts";
+import { requestDraftFlush } from "../platform/draft-flush";
 import {
   installClientCapabilities,
   resetClientCapabilitiesForTests,
@@ -31,7 +37,11 @@ vi.mock("@synapse/ui", async (importOriginal) => {
 
 const savedSearch = { id: "search-1", label: "À relire", query: "tag:review" };
 const noteId = "note-1";
+// Views left mounted would answer later tests' global draft flush requests.
+enableAutoUnmount(afterEach);
+
 const editorFocusCalls: number[] = [];
+const editorCancelSaveCalls: number[] = [];
 const appShellCloseCalls: number[] = [];
 
 function mockMatchMedia(matches = false) {
@@ -51,6 +61,7 @@ beforeEach(() => {
   window.localStorage.clear();
   window.sessionStorage.clear();
   editorFocusCalls.length = 0;
+  editorCancelSaveCalls.length = 0;
   appShellCloseCalls.length = 0;
   resetSidebarLayoutState();
   resetCompactAssistantLayoutState();
@@ -166,7 +177,10 @@ async function mountVault(options?: {
             _props: unknown,
             { expose }: { expose: (api: object) => void },
           ) {
-            expose({ focus: () => editorFocusCalls.push(1) });
+            expose({
+              cancelSave: () => editorCancelSaveCalls.push(1),
+              focus: () => editorFocusCalls.push(1),
+            });
           },
         },
         HistoryPanel: true,
@@ -709,6 +723,150 @@ it("finishes the current note’s pending drafts before switching during an in-f
     [noteId, "# latest original"],
     ["second", "# second edit"],
   ]);
+});
+
+it("saves the open draft when the shell asks for a flush", async () => {
+  const { wrapper, vault } = await mountVault();
+  const save = vi.spyOn(vault, "saveNote").mockResolvedValue({} as never);
+  (
+    wrapper.findComponent('[data-test="markdown-editor"]') as VueWrapper
+  ).vm.$emit("update:modelValue", "# flushed before background");
+  await flushPromises();
+
+  await expect(requestDraftFlush()).resolves.toBe(true);
+  expect(save.mock.calls.at(-1)?.[0].content).toBe(
+    "# flushed before background",
+  );
+  (
+    wrapper.findComponent('[data-test="markdown-editor"]') as VueWrapper
+  ).vm.$emit("update:modelValue", "# edited again before closing");
+  wrapper.unmount();
+  // Unmounted views no longer answer flush requests.
+  save.mockClear();
+  await expect(requestDraftFlush()).resolves.toBe(true);
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("does not queue the same draft twice when flushed during its save", async () => {
+  const { wrapper, vault } = await mountVault();
+  let finish: (() => void) | undefined;
+  const save = vi.spyOn(vault, "saveNote").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve({} as never);
+      }),
+  );
+  (
+    wrapper.findComponent('[data-test="markdown-editor"]') as VueWrapper
+  ).vm.$emit("update:modelValue", "# once only");
+  await flushPromises();
+  const first = requestDraftFlush();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+  editorCancelSaveCalls.length = 0;
+  const second = requestDraftFlush();
+  await vi.waitFor(() => expect(editorCancelSaveCalls).toHaveLength(1));
+  finish?.();
+  await expect(Promise.all([first, second])).resolves.toEqual([true, true]);
+  expect(save).toHaveBeenCalledOnce();
+  wrapper.unmount();
+});
+
+it("does not report success when the note changes during the flush", async () => {
+  const { wrapper, vault } = await mountVault();
+  let finish: (() => void) | undefined;
+  const save = vi.spyOn(vault, "saveNote").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve({} as never);
+      }),
+  );
+  const editor = wrapper.findComponent(
+    '[data-test="markdown-editor"]',
+  ) as VueWrapper;
+  editor.vm.$emit("update:modelValue", "# first version");
+  await flushPromises();
+  const flushing = requestDraftFlush();
+  await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+  editor.vm.$emit("update:modelValue", "# changed while saving");
+  await flushPromises();
+  finish?.();
+
+  await expect(flushing).resolves.toBe(false);
+  wrapper.unmount();
+});
+
+it("waits for the editor's deferred input before saving", async () => {
+  const { wrapper, vault } = await mountVault();
+  const save = vi.spyOn(vault, "saveNote").mockResolvedValue({} as never);
+  const flushing = requestDraftFlush();
+  // Vditor reports IR typing up to 80 ms later.
+  setTimeout(
+    () =>
+      (
+        wrapper.findComponent('[data-test="markdown-editor"]') as VueWrapper
+      ).vm.$emit("update:modelValue", "# typed just before background"),
+    60,
+  );
+
+  await expect(flushing).resolves.toBe(true);
+  expect(save.mock.calls.at(-1)?.[0].content).toBe(
+    "# typed just before background",
+  );
+  wrapper.unmount();
+});
+
+it("reports a title save that failed before the flush", async () => {
+  const { wrapper, vault } = await mountVault();
+  vi.spyOn(vault, "saveNote").mockRejectedValue(new Error("quota"));
+  const title = wrapper.get(".note-title-input");
+  (title.element as HTMLInputElement).value = "Titre refusé";
+  await title.trigger("input");
+  await title.trigger("blur");
+  await flushPromises();
+
+  await expect(requestDraftFlush()).resolves.toBe(false);
+  wrapper.unmount();
+});
+
+it("never saves an untouched note when flushed", async () => {
+  const { wrapper, vault } = await mountVault();
+  const save = vi.spyOn(vault, "saveNote").mockResolvedValue({} as never);
+
+  await expect(requestDraftFlush()).resolves.toBe(true);
+  expect(save).not.toHaveBeenCalled();
+  wrapper.unmount();
+});
+
+it("reports a failed save still in flight when the open note is untouched", async () => {
+  const { wrapper, vault } = await mountVault();
+  let fail: ((error: Error) => void) | undefined;
+  vi.spyOn(vault, "saveNote").mockImplementation(
+    () =>
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+  );
+  const title = wrapper.get(".note-title-input");
+  (title.element as HTMLInputElement).value = "Titre qui échouera";
+  await title.trigger("input");
+  const saving = requestDraftFlush();
+  await vi.waitFor(() => expect(fail).toBeDefined());
+  fail?.(new Error("quota"));
+
+  await expect(saving).resolves.toBe(false);
+  wrapper.unmount();
+});
+
+it("saves a title still being typed when the shell asks for a flush", async () => {
+  const { wrapper, vault } = await mountVault();
+  const save = vi.spyOn(vault, "saveNote").mockResolvedValue({} as never);
+  const title = wrapper.get(".note-title-input");
+  (title.element as HTMLInputElement).value = "Titre en cours";
+  await title.trigger("input");
+
+  await expect(requestDraftFlush()).resolves.toBe(true);
+  expect(save.mock.calls.at(-1)?.[0].content).toContain("# Titre en cours");
+  wrapper.unmount();
 });
 
 it("retains a rejected durable draft and blocks logout and note switching", async () => {

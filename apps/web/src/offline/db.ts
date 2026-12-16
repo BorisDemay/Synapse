@@ -186,7 +186,13 @@ export function metaKey(
   return `${userId}:${vaultId}:${name}`;
 }
 
+/** Set while `deleteOfflineDb` runs; openers wait for it. */
+let deletion: Promise<void> | undefined;
+
 export function openOfflineDb(): Promise<IDBPDatabase<SynapseOfflineSchema>> {
+  // No connection may open while the database is being deleted: it would
+  // block the deletion.
+  if (deletion) return deletion.then(() => openOfflineDb());
   if (!dbPromise) {
     dbPromise = openDB<SynapseOfflineSchema>(DB_NAME, DB_VERSION, {
       upgrade(db, oldVersion) {
@@ -225,4 +231,27 @@ export async function closeOfflineDb(): Promise<void> {
   const db = await dbPromise;
   db?.close();
   dbPromise = undefined;
+}
+
+/**
+ * Deletes this origin's whole offline database. Callers check first that no
+ * pending operation would be lost (see `countAllPendingOperations`) and stop
+ * writing until this resolves. A deletion blocked by another open connection
+ * is not cancelled by IndexedDB: this waits until it really happens.
+ */
+export async function deleteOfflineDb(): Promise<void> {
+  if (deletion) return deletion;
+  deletion = (async () => {
+    await closeOfflineDb();
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.deleteDatabase(DB_NAME);
+      request.onsuccess = () => resolve();
+      request.onerror = () => reject(request.error);
+    });
+  })();
+  try {
+    await deletion;
+  } finally {
+    deletion = undefined;
+  }
 }

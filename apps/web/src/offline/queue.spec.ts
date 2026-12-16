@@ -2,7 +2,9 @@ import "fake-indexeddb/auto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { clearUserOfflineData, resetOfflineDbHandle } from "./cache";
+import { closeOfflineDb, deleteOfflineDb, openOfflineDb } from "./db";
 import {
+  countAllPendingOperations,
   enqueueOperation,
   persistPendingOperation,
   prepareOperation,
@@ -29,10 +31,69 @@ function sampleOp(operationId: string) {
 
 describe("offline queue", () => {
   beforeEach(async () => {
-    resetOfflineDbHandle();
+    // Close, not just forget, the shared connection: an open one would block
+    // deleting the database.
+    await closeOfflineDb();
     indexedDB.deleteDatabase("synapse-offline-v1");
     resetOfflineDbHandle();
     await clearUserOfflineData(userId);
+  });
+
+  it("counts pending operations of every account and vault", async () => {
+    expect(await countAllPendingOperations()).toBe(0);
+    await enqueueOperation(userId, sampleOp("first"));
+    await enqueueOperation("0198e5de-user-7000-8000-000000000002", {
+      ...sampleOp("second"),
+      vault_id: "0198e5de-1111-7222-8333-444455556667",
+    });
+    expect(await countAllPendingOperations()).toBe(2);
+  });
+
+  it("does not count operations a newer one replaced", async () => {
+    await persistPendingOperation(userId, sampleOp("older"));
+    const db = await openOfflineDb();
+    const older = await db.get("queue", "older");
+    await db.put("queue", { ...older!, supersededBy: "newer" }, "older");
+    expect(await countAllPendingOperations()).toBe(0);
+  });
+
+  it("waits for another open connection before deleting the database", async () => {
+    await enqueueOperation(userId, sampleOp("doomed"));
+    const other = await new Promise<IDBDatabase>((resolve) => {
+      const request = indexedDB.open("synapse-offline-v1");
+      request.onsuccess = () => resolve(request.result);
+    });
+    let deleted = false;
+    const blocked = new Promise<void>((resolve) => {
+      // The deletion asks every open connection to close first.
+      other.onversionchange = () => resolve();
+    });
+    const deletion = deleteOfflineDb().then(() => {
+      deleted = true;
+    });
+    await blocked;
+    // Let the blocked event and any resolution it could wrongly trigger run.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(deleted).toBe(false);
+    other.close();
+    await deletion;
+    expect(await countAllPendingOperations()).toBe(0);
+  });
+
+  it("lets a read during the deletion wait instead of blocking it", async () => {
+    await enqueueOperation(userId, sampleOp("doomed"));
+    const deletion = deleteOfflineDb();
+    const count = countAllPendingOperations();
+    await deletion;
+    await expect(count).resolves.toBe(0);
+  });
+
+  it("deletes the whole offline database", async () => {
+    await enqueueOperation(userId, sampleOp("doomed"));
+    await deleteOfflineDb();
+    expect(await countAllPendingOperations()).toBe(0);
+    const db = await openOfflineDb();
+    expect(await db.getAllKeys("queue")).toEqual([]);
   });
 
   it("uses late edit provenance only before the first network attempt", async () => {

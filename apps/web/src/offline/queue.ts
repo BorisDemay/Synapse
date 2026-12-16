@@ -17,6 +17,13 @@ export async function enqueueOperation(
   await db.put("queue", record, operation.operation_id);
 }
 
+/** Pending operations of every account and vault stored on this device. */
+export async function countAllPendingOperations(): Promise<number> {
+  const db = await openOfflineDb();
+  const all = await db.getAll("queue");
+  return all.filter((row) => !row.supersededBy).length;
+}
+
 export async function listPendingOperations(
   userId: string,
   vaultId: string,
